@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class MoleculeRecord(BaseModel):
@@ -194,6 +194,75 @@ class PortfolioInsightsResponse(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
+class InvestmentReadinessDimension(BaseModel):
+    id: str
+    label: str
+    score: int
+    level: str
+    evidence: List[str] = Field(default_factory=list)
+    gaps: List[str] = Field(default_factory=list)
+    actions: List[str] = Field(default_factory=list)
+
+
+class InvestmentReadinessResponse(BaseModel):
+    score: int
+    stage: str
+    summary: str
+    dimensions: List[InvestmentReadinessDimension] = Field(default_factory=list)
+    investor_objections: List[str] = Field(default_factory=list)
+    next_actions: List[str] = Field(default_factory=list)
+    evidence_assets: List[str] = Field(default_factory=list)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PilotPackage(BaseModel):
+    id: str
+    buyer: str
+    wedge: str
+    fit_score: int
+    pain: str
+    promise: str
+    deliverables: List[str] = Field(default_factory=list)
+    success_metrics: List[str] = Field(default_factory=list)
+    buyer_objection: str
+    counter: str
+    price_test: str
+    sales_motion: List[str] = Field(default_factory=list)
+
+
+class PilotPackageResponse(BaseModel):
+    recommended_package_id: str
+    recommended_wedge: str
+    positioning: str
+    packages: List[PilotPackage] = Field(default_factory=list)
+    red_flags: List[str] = Field(default_factory=list)
+    discovery_questions: List[str] = Field(default_factory=list)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ValidationProtocol(BaseModel):
+    id: str
+    label: str
+    status: str
+    score: int
+    minimum_to_pass: str
+    evidence: List[str] = Field(default_factory=list)
+    gaps: List[str] = Field(default_factory=list)
+    actions: List[str] = Field(default_factory=list)
+
+
+class ValidationBenchmarkResponse(BaseModel):
+    score: int
+    level: str
+    summary: str
+    protocols: List[ValidationProtocol] = Field(default_factory=list)
+    current_claims: List[str] = Field(default_factory=list)
+    blocked_claims: List[str] = Field(default_factory=list)
+    next_actions: List[str] = Field(default_factory=list)
+    benchmark_plan: List[str] = Field(default_factory=list)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
 class DesignIdea(BaseModel):
     title: str
     hypothesis: str
@@ -232,11 +301,14 @@ class CompoundDesignIdeasResponse(BaseModel):
 
 class DesignSpaceRequest(BaseModel):
     upload_id: str
-    target_count: int = Field(default=12000, ge=1000, le=15000)
+    target_count: int = Field(default=10000, ge=1000, le=15000)
     cluster_count: Optional[int] = Field(default=None, ge=2, le=60)
+    force_refresh: bool = False
 
 
 class DesignSpacePoint(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     id: int
     name: str
     smiles: str
@@ -247,6 +319,7 @@ class DesignSpacePoint(BaseModel):
     cluster_id: int
     score: float
     properties: Dict[str, Any] = Field(default_factory=dict)
+    model_predictions: Dict[str, Any] = Field(default_factory=dict)
 
 
 class DesignSpaceCluster(BaseModel):
@@ -278,6 +351,14 @@ class NextRoundDesignRequest(BaseModel):
     objectives: Dict[str, Any] = Field(default_factory=dict)
     constraints: Dict[str, Any] = Field(default_factory=dict)
     count: int = Field(default=24, ge=1, le=80)
+
+
+class HumanDesignRequest(BaseModel):
+    smiles: str
+    source_smiles: Optional[str] = None
+    title: str = "Human sketch"
+    property_goal: Optional[str] = None
+    notes: Optional[str] = None
 
 
 class SyntheticFeasibility(BaseModel):
@@ -317,6 +398,7 @@ class RetrosynthesisRoute(BaseModel):
     steps: List[RetrosynthesisStep] = Field(default_factory=list)
     route_risks: List[str] = Field(default_factory=list)
     chemist_note: str
+    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
 class PropertyPredictionPlugin(BaseModel):
@@ -341,6 +423,9 @@ class NextRoundRecommendation(BaseModel):
     smiles: str
     name: str
     score: float
+    quality_score: Optional[float] = None
+    selection_bucket: Optional[str] = None
+    selection_reasons: List[str] = Field(default_factory=list)
     base_score: Optional[float] = None
     preference_adjustment: float = 0.0
     preference_reasons: List[str] = Field(default_factory=list)
@@ -361,6 +446,27 @@ class NextRoundRecommendation(BaseModel):
     alerts: List[PropertyAlert] = Field(default_factory=list)
     predicted_descriptors: Dict[str, Any] = Field(default_factory=dict)
     descriptor_deltas: Dict[str, Any] = Field(default_factory=dict)
+
+
+class HumanDesignResponse(BaseModel):
+    smiles: str
+    name: str
+    source: str
+    source_smiles: Optional[str] = None
+    transform_title: str
+    property_goal: str
+    rationale: str
+    expected_benefit: str
+    main_risk: str
+    synthetic_note: str
+    synthetic_feasibility: SyntheticFeasibility
+    retrosynthesis_route: RetrosynthesisRoute
+    property_predictions: PropertyPredictionBundle
+    alerts: List[PropertyAlert] = Field(default_factory=list)
+    predicted_descriptors: Dict[str, Any] = Field(default_factory=dict)
+    source_descriptors: Dict[str, Any] = Field(default_factory=dict)
+    descriptor_deltas: Dict[str, Any] = Field(default_factory=dict)
+    learning_signal: Dict[str, Any] = Field(default_factory=dict)
 
 
 class NextRoundDesignResponse(BaseModel):

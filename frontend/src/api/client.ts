@@ -10,14 +10,18 @@ import type {
   DesignFeedbackRecord,
   DesignProposalReport,
   DesignSpace,
+  HumanDesign,
+  InvestmentReadiness,
   MoleculeRecord,
   NextRoundDesign,
+  PilotPackageResponse,
   PortfolioInsights,
   ProjectRecord,
   ReportPlaceholder,
   SarSummary,
   SarWorkbench,
   UploadResponse,
+  ValidationBenchmark,
 } from "../types/molecule";
 
 const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL;
@@ -230,6 +234,36 @@ export async function fetchPortfolioInsights(uploadId?: string): Promise<Portfol
   return parseJson<PortfolioInsights>(response);
 }
 
+export async function fetchInvestmentReadiness(params: { uploadId?: string; projectId?: string }): Promise<InvestmentReadiness> {
+  const query = params.projectId
+    ? `?project_id=${encodeURIComponent(params.projectId)}`
+    : params.uploadId
+      ? `?upload_id=${encodeURIComponent(params.uploadId)}`
+      : "";
+  const response = await fetchApi(`/api/insights/investment-readiness${query}`);
+  return parseJson<InvestmentReadiness>(response);
+}
+
+export async function fetchPilotPackage(params: { uploadId?: string; projectId?: string }): Promise<PilotPackageResponse> {
+  const query = params.projectId
+    ? `?project_id=${encodeURIComponent(params.projectId)}`
+    : params.uploadId
+      ? `?upload_id=${encodeURIComponent(params.uploadId)}`
+      : "";
+  const response = await fetchApi(`/api/insights/pilot-package${query}`);
+  return parseJson<PilotPackageResponse>(response);
+}
+
+export async function fetchValidationBenchmark(params: { uploadId?: string; projectId?: string }): Promise<ValidationBenchmark> {
+  const query = params.projectId
+    ? `?project_id=${encodeURIComponent(params.projectId)}`
+    : params.uploadId
+      ? `?upload_id=${encodeURIComponent(params.uploadId)}`
+      : "";
+  const response = await fetchApi(`/api/insights/validation-benchmark${query}`);
+  return parseJson<ValidationBenchmark>(response);
+}
+
 export async function fetchCompoundDesignIdeas(moleculeId: number): Promise<CompoundDesignIdeas> {
   const response = await fetchApi(`/api/molecules/${moleculeId}/design-ideas`);
   return parseJson<CompoundDesignIdeas>(response);
@@ -239,13 +273,17 @@ export async function generateDesignSpace(params: {
   uploadId: string;
   targetCount: number;
   clusterCount?: number;
+  forceRefresh?: boolean;
 }): Promise<DesignSpace> {
-  const payload: { upload_id: string; target_count: number; cluster_count?: number } = {
+  const payload: { upload_id: string; target_count: number; cluster_count?: number; force_refresh?: boolean } = {
     upload_id: params.uploadId,
-    target_count: Math.max(1000, Math.min(15000, Math.round(params.targetCount || 12000))),
+    target_count: Math.max(1000, Math.min(15000, Math.round(params.targetCount || 10000))),
   };
   if (params.clusterCount !== undefined) {
     payload.cluster_count = params.clusterCount;
+  }
+  if (params.forceRefresh) {
+    payload.force_refresh = true;
   }
 
   const response = await fetchApi("/api/design/space", () => ({
@@ -279,6 +317,27 @@ export async function generateNextRoundDesign(params: {
     }),
   }));
   return parseJson<NextRoundDesign>(response);
+}
+
+export async function annotateHumanDesign(params: {
+  smiles: string;
+  sourceSmiles?: string;
+  title?: string;
+  propertyGoal?: string;
+  notes?: string;
+}): Promise<HumanDesign> {
+  const response = await fetchApi("/api/design/human", () => ({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      smiles: params.smiles,
+      source_smiles: params.sourceSmiles || null,
+      title: params.title || "Human sketch",
+      property_goal: params.propertyGoal || null,
+      notes: params.notes || null,
+    }),
+  }));
+  return parseJson<HumanDesign>(response);
 }
 
 export async function fetchReportPlaceholder(): Promise<ReportPlaceholder> {

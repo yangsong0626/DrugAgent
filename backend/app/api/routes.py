@@ -29,9 +29,13 @@ from app.models.schemas import (
     DesignSpaceRequest,
     DesignSpaceResponse,
     ExportRequest,
+    HumanDesignRequest,
+    HumanDesignResponse,
+    InvestmentReadinessResponse,
     MoleculeRecord,
     NextRoundDesignRequest,
     NextRoundDesignResponse,
+    PilotPackageResponse,
     PortfolioInsightsResponse,
     ProjectCreateRequest,
     ProjectDetail,
@@ -41,6 +45,7 @@ from app.models.schemas import (
     SarWorkbenchRequest,
     SarWorkbenchResponse,
     UploadResponse,
+    ValidationBenchmarkResponse,
 )
 from app.services.clustering import cluster_molecules
 from app.services.commercial_analogs import find_similar_commercial_analogs, parse_commercial_catalog
@@ -54,11 +59,15 @@ from app.services.design_proposal_report import (
 from app.services.design_space import generate_design_space
 from app.services.design_preferences import build_preference_profile
 from app.services.exporters import molecules_to_csv, molecules_to_sdf
+from app.services.human_design import annotate_human_design
+from app.services.investment_readiness import build_investment_readiness
+from app.services.pilot_package import build_pilot_package
 from app.services.portfolio_insights import generate_portfolio_insights
 from app.services.next_round_design import generate_next_round_designs
 from app.services.report_generator import build_briefing_docx, build_briefing_report
 from app.services.sar_summary import generate_sar_summary
 from app.services.sar_workbench import build_sar_workbench
+from app.services.validation_benchmark import build_validation_benchmark
 from app.storage.database import (
     create_project,
     create_commercial_catalog,
@@ -339,6 +348,66 @@ def portfolio_insights(upload_id: Optional[str] = Query(default=None)) -> Portfo
     return PortfolioInsightsResponse(**generate_portfolio_insights(molecules))
 
 
+@router.get("/insights/investment-readiness", response_model=InvestmentReadinessResponse)
+def investment_readiness(
+    upload_id: Optional[str] = Query(default=None),
+    project_id: Optional[str] = Query(default=None),
+) -> InvestmentReadinessResponse:
+    molecules = _molecules_from_scope(upload_id=upload_id, project_id=project_id)
+    if not molecules:
+        raise HTTPException(status_code=400, detail="Upload compounds before generating investment readiness.")
+    timeline = list_decision_logs(project_id) if project_id else []
+    feedback = list_design_feedback(project_id) if project_id else []
+    return InvestmentReadinessResponse(
+        **build_investment_readiness(
+            molecules=molecules,
+            timeline=timeline,
+            feedback=feedback,
+            commercial_catalogs=list_commercial_catalogs(),
+        )
+    )
+
+
+@router.get("/insights/pilot-package", response_model=PilotPackageResponse)
+def pilot_package(
+    upload_id: Optional[str] = Query(default=None),
+    project_id: Optional[str] = Query(default=None),
+) -> PilotPackageResponse:
+    molecules = _molecules_from_scope(upload_id=upload_id, project_id=project_id)
+    if not molecules:
+        raise HTTPException(status_code=400, detail="Upload compounds before generating a customer pilot package.")
+    timeline = list_decision_logs(project_id) if project_id else []
+    feedback = list_design_feedback(project_id) if project_id else []
+    return PilotPackageResponse(
+        **build_pilot_package(
+            molecules=molecules,
+            timeline=timeline,
+            feedback=feedback,
+            commercial_catalogs=list_commercial_catalogs(),
+        )
+    )
+
+
+@router.get("/insights/validation-benchmark", response_model=ValidationBenchmarkResponse)
+def validation_benchmark(
+    upload_id: Optional[str] = Query(default=None),
+    project_id: Optional[str] = Query(default=None),
+) -> ValidationBenchmarkResponse:
+    molecules = _molecules_from_scope(upload_id=upload_id, project_id=project_id)
+    if not molecules:
+        raise HTTPException(status_code=400, detail="Upload compounds before generating validation benchmark evidence.")
+    timeline = list_decision_logs(project_id) if project_id else []
+    feedback = list_design_feedback(project_id) if project_id else []
+    return ValidationBenchmarkResponse(
+        **build_validation_benchmark(
+            molecules=molecules,
+            timeline=timeline,
+            feedback=feedback,
+            commercial_catalogs=list_commercial_catalogs(),
+        )
+    )
+
+
 @router.post("/design/space", response_model=DesignSpaceResponse)
 def create_design_space(request: DesignSpaceRequest) -> DesignSpaceResponse:
     molecules = list_molecules(request.upload_id)
@@ -350,6 +419,7 @@ def create_design_space(request: DesignSpaceRequest) -> DesignSpaceResponse:
             upload_id=request.upload_id,
             target_count=request.target_count,
             cluster_count=request.cluster_count,
+            force_refresh=request.force_refresh,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -378,6 +448,21 @@ def create_next_round_design(request: NextRoundDesignRequest) -> NextRoundDesign
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     designs["feedback"] = feedback_rows
     return NextRoundDesignResponse(**designs)
+
+
+@router.post("/design/human", response_model=HumanDesignResponse)
+def annotate_human_sketch(request: HumanDesignRequest) -> HumanDesignResponse:
+    try:
+        design = annotate_human_design(
+            smiles=request.smiles,
+            source_smiles=request.source_smiles,
+            title=request.title,
+            property_goal=request.property_goal,
+            notes=request.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return HumanDesignResponse(**design)
 
 
 @router.post("/exports/compounds")

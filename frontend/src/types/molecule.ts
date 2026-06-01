@@ -263,6 +263,75 @@ export interface PortfolioInsights {
   metadata: Record<string, unknown>;
 }
 
+export interface InvestmentReadinessDimension {
+  id: string;
+  label: string;
+  score: number;
+  level: "strong" | "developing" | "thin" | "missing" | string;
+  evidence: string[];
+  gaps: string[];
+  actions: string[];
+}
+
+export interface InvestmentReadiness {
+  score: number;
+  stage: string;
+  summary: string;
+  dimensions: InvestmentReadinessDimension[];
+  investor_objections: string[];
+  next_actions: string[];
+  evidence_assets: string[];
+  metadata: Record<string, unknown>;
+}
+
+export interface PilotPackage {
+  id: string;
+  buyer: string;
+  wedge: string;
+  fit_score: number;
+  pain: string;
+  promise: string;
+  deliverables: string[];
+  success_metrics: string[];
+  buyer_objection: string;
+  counter: string;
+  price_test: string;
+  sales_motion: string[];
+}
+
+export interface PilotPackageResponse {
+  recommended_package_id: string;
+  recommended_wedge: string;
+  positioning: string;
+  packages: PilotPackage[];
+  red_flags: string[];
+  discovery_questions: string[];
+  metadata: Record<string, unknown>;
+}
+
+export interface ValidationProtocol {
+  id: string;
+  label: string;
+  status: "ready" | "partial" | "blocked" | string;
+  score: number;
+  minimum_to_pass: string;
+  evidence: string[];
+  gaps: string[];
+  actions: string[];
+}
+
+export interface ValidationBenchmark {
+  score: number;
+  level: "benchmark-ready" | "pilot-validation-ready" | "evidence-thin" | string;
+  summary: string;
+  protocols: ValidationProtocol[];
+  current_claims: string[];
+  blocked_claims: string[];
+  next_actions: string[];
+  benchmark_plan: string[];
+  metadata: Record<string, unknown>;
+}
+
 export interface DesignIdea {
   title: string;
   hypothesis: string;
@@ -310,6 +379,7 @@ export interface DesignSpacePoint {
   cluster_id: number;
   score: number;
   properties: Record<string, number | string | null>;
+  model_predictions: Record<string, { value: number; model: string; checkpoint: string; training_rows: number }>;
 }
 
 export interface DesignSpaceCluster {
@@ -369,6 +439,7 @@ export interface RetrosynthesisRoute {
   steps: RetrosynthesisStep[];
   route_risks: string[];
   chemist_note: string;
+  metadata: Record<string, unknown>;
 }
 
 export interface PropertyPredictionPlugin {
@@ -393,6 +464,9 @@ export interface NextRoundRecommendation {
   smiles: string;
   name: string;
   score: number;
+  quality_score: number | null;
+  selection_bucket: string | null;
+  selection_reasons: string[];
   base_score: number | null;
   preference_adjustment: number;
   preference_reasons: string[];
@@ -413,6 +487,27 @@ export interface NextRoundRecommendation {
   alerts: PropertyAlert[];
   predicted_descriptors: Record<string, number | string | null>;
   descriptor_deltas: Record<string, number | string | null>;
+}
+
+export interface HumanDesign {
+  smiles: string;
+  name: string;
+  source: "human_sketch" | string;
+  source_smiles: string | null;
+  transform_title: string;
+  property_goal: string;
+  rationale: string;
+  expected_benefit: string;
+  main_risk: string;
+  synthetic_note: string;
+  synthetic_feasibility: SyntheticFeasibility;
+  retrosynthesis_route: RetrosynthesisRoute;
+  property_predictions: PropertyPredictionBundle;
+  alerts: PropertyAlert[];
+  predicted_descriptors: Record<string, number | string | null>;
+  source_descriptors: Record<string, number | string | null>;
+  descriptor_deltas: Record<string, number | string | null>;
+  learning_signal: Record<string, unknown>;
 }
 
 export interface NextRoundDesign {

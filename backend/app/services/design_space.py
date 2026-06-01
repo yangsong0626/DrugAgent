@@ -10,6 +10,8 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 
 from app.chem.descriptors import calculate_descriptors
+from app.services.design_artifacts import load_design_artifact, save_design_artifact
+from app.services.rf_models import attach_rf_predictions, train_rf_models_for_design_space
 
 
 RDLogger.DisableLog("rdApp.warning")
@@ -103,13 +105,19 @@ DOUBLE_FRAGMENT_SMILES = FRAGMENT_SMILES[:14]
 def generate_design_space(
     molecules: list[dict[str, Any]],
     upload_id: str,
-    target_count: int = 12000,
+    target_count: int = 10000,
     cluster_count: int | None = None,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
     if not molecules:
         raise ValueError("Upload compounds before generating a design space.")
 
     target_count = max(1000, min(int(target_count), 15000))
+    if not force_refresh:
+        cached = load_design_artifact(upload_id, target_count, cluster_count)
+        if cached:
+            return cached
+
     designed = _enumerate_designs(molecules, target_count)
     if not designed:
         raise ValueError("No designable aromatic vectors were found in the uploaded compounds.")
@@ -134,9 +142,11 @@ def generate_design_space(
         }
         points.append(point)
 
+    rf_bundle = train_rf_models_for_design_space(molecules, upload_id)
+    points = attach_rf_predictions(points, rf_bundle)
     cluster_summaries = _summarize_clusters(points)
 
-    return {
+    design_space = {
         "upload_id": upload_id,
         "requested_count": target_count,
         "generated_count": len(points),
@@ -150,10 +160,13 @@ def generate_design_space(
             "method": (
                 "Aromatic vectors from uploaded structures are enumerated with a medicinal-chemistry fragment library, "
                 "deduplicated by canonical SMILES, embedded by Morgan fingerprints, projected to a t-SNE map when "
-                "scikit-learn is available, and clustered in the projected space."
+                "scikit-learn is available, clustered in the projected space, then scored with any trained RF assay models."
             ),
+            "model_predictions": rf_bundle["metadata"],
         },
     }
+    save_design_artifact(upload_id, target_count, cluster_count, design_space)
+    return design_space
 
 
 def _enumerate_designs(molecules: list[dict[str, Any]], target_count: int) -> list[dict[str, Any]]:

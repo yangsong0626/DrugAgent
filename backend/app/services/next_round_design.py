@@ -63,7 +63,8 @@ def generate_next_round_designs(
 
     candidates = _dedupe_and_rank(candidates)
     candidates = apply_preference_profile(candidates, preference_profile or {})
-    selected = candidates[:count]
+    selection_pool = _annotate_candidate_quality(candidates)
+    selected = _select_recommendation_portfolio(selection_pool, count)
     return {
         "potency_column": potency_column,
         "potency_direction": potency_direction,
@@ -74,10 +75,14 @@ def generate_next_round_designs(
         "recommendations": selected,
         "metadata": {
             "generated_candidate_count": len(candidates),
+            "selection_pool_count": len(selection_pool),
+            "selection_strategy": "balanced_quality_diversity",
+            "quality_threshold": 55,
             "preference_feedback_count": (preference_profile or {}).get("feedback_count", 0),
             "method": (
                 "Conservative RDKit analog transforms from the best uploaded compounds, scored by objective fit, "
-                "descriptor movement, medchem alerts, synthetic feasibility, and project design feedback."
+                "descriptor movement, medchem alerts, synthetic feasibility, project design feedback, and a balanced "
+                "quality/diversity portfolio selector."
             ),
         },
     }
@@ -295,6 +300,160 @@ def _dedupe_and_rank(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if smiles not in unique or candidate["score"] > unique[smiles]["score"]:
             unique[smiles] = candidate
     return sorted(unique.values(), key=lambda item: item["score"], reverse=True)
+
+
+def _annotate_candidate_quality(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    annotated = []
+    for candidate in candidates:
+        quality_score, reasons = _quality_score(candidate)
+        next_candidate = {**candidate}
+        next_candidate["quality_score"] = quality_score
+        next_candidate["selection_bucket"] = _selection_bucket(next_candidate)
+        next_candidate["selection_reasons"] = reasons
+        annotated.append(next_candidate)
+    return sorted(annotated, key=lambda item: (item["quality_score"], item["score"]), reverse=True)
+
+
+def _select_recommendation_portfolio(candidates: list[dict[str, Any]], count: int) -> list[dict[str, Any]]:
+    if count <= 0:
+        return []
+    if len(candidates) <= count:
+        return candidates
+
+    quality_pool = [candidate for candidate in candidates if candidate["quality_score"] >= 55]
+    pool = quality_pool if len(quality_pool) >= min(count, 8) else candidates
+    selected: list[dict[str, Any]] = []
+    selected_smiles: set[str] = set()
+    transform_counts: dict[str, int] = {}
+    seed_counts: dict[int, int] = {}
+    goal_counts: dict[str, int] = {}
+
+    def add(candidate: dict[str, Any]) -> bool:
+        smiles = candidate["smiles"]
+        if smiles in selected_smiles:
+            return False
+        selected.append(candidate)
+        selected_smiles.add(smiles)
+        transform = str(candidate.get("transform_title") or "unknown")
+        goal = str(candidate.get("property_goal") or "unknown")
+        seed_id = int(candidate.get("source_molecule_id") or -1)
+        transform_counts[transform] = transform_counts.get(transform, 0) + 1
+        seed_counts[seed_id] = seed_counts.get(seed_id, 0) + 1
+        goal_counts[goal] = goal_counts.get(goal, 0) + 1
+        return True
+
+    # Anchor the list with the strongest overall ideas, then spend the remaining slots on breadth.
+    for candidate in pool[: max(1, min(4, count // 4 or 1))]:
+        add(candidate)
+        if len(selected) >= count:
+            return selected
+
+    while len(selected) < count:
+        best_candidate = None
+        best_value = -1_000_000.0
+        for candidate in pool:
+            if candidate["smiles"] in selected_smiles:
+                continue
+            transform = str(candidate.get("transform_title") or "unknown")
+            goal = str(candidate.get("property_goal") or "unknown")
+            seed_id = int(candidate.get("source_molecule_id") or -1)
+            diversity_penalty = (
+                transform_counts.get(transform, 0) * 8.0
+                + seed_counts.get(seed_id, 0) * 5.0
+                + goal_counts.get(goal, 0) * 3.0
+            )
+            value = float(candidate["quality_score"]) + float(candidate["score"]) * 0.18 - diversity_penalty
+            if value > best_value:
+                best_value = value
+                best_candidate = candidate
+        if best_candidate is None:
+            break
+        add(best_candidate)
+
+    for candidate in candidates:
+        if len(selected) >= count:
+            break
+        add(candidate)
+
+    return sorted(selected, key=lambda item: (item["quality_score"], item["score"]), reverse=True)
+
+
+def _quality_score(candidate: dict[str, Any]) -> tuple[float, list[str]]:
+    score = float(candidate.get("score") or 0)
+    quality = score * 0.48
+    reasons = []
+
+    feasibility = candidate.get("synthetic_feasibility") or {}
+    feasibility_score = float(feasibility.get("score") or 0)
+    quality += feasibility_score * 14.0
+    if feasibility.get("level") == "easy":
+        quality += 4.0
+        reasons.append("Easy synthesis")
+    elif feasibility_score < 0.45:
+        quality -= 6.0
+
+    prediction_bundle = candidate.get("property_predictions") or {}
+    plugins = prediction_bundle.get("plugins") or []
+    favorable_plugins = sum(1 for plugin in plugins if plugin.get("level") == "favorable")
+    risk_plugins = sum(1 for plugin in plugins if plugin.get("level") == "risk")
+    quality += favorable_plugins * 1.6
+    quality -= risk_plugins * 6.0
+    if prediction_bundle.get("overall_level") == "favorable":
+        quality += 4.0
+        reasons.append("Favorable property panel")
+    elif prediction_bundle.get("overall_level") == "risk":
+        quality -= 8.0
+
+    alerts = candidate.get("alerts") or []
+    high_alerts = sum(1 for alert in alerts if alert.get("severity") == "high")
+    medium_alerts = sum(1 for alert in alerts if alert.get("severity") == "medium")
+    quality -= high_alerts * 12.0 + medium_alerts * 5.0
+    if not high_alerts and not medium_alerts:
+        quality += 4.0
+        reasons.append("No major alerts")
+
+    deltas = candidate.get("descriptor_deltas") or {}
+    if (deltas.get("logp") or 0) < -0.15:
+        quality += 2.5
+        reasons.append("Lower LogP")
+    if (deltas.get("mol_weight") or 0) < -8:
+        quality += 2.0
+        reasons.append("Lower MW")
+    if (deltas.get("tpsa") or 0) > 4:
+        quality += 1.5
+        reasons.append("Added polarity")
+    if (deltas.get("hbd") or 0) > 0 and (deltas.get("tpsa") or 0) > 25:
+        quality -= 3.0
+
+    preference_adjustment = float(candidate.get("preference_adjustment") or 0)
+    if preference_adjustment > 0:
+        reasons.append("Matches feedback")
+    quality += max(-8.0, min(8.0, preference_adjustment * 0.6))
+
+    if not reasons:
+        reasons.append("Balanced score")
+    return round(max(1.0, min(99.0, quality)), 1), reasons[:4]
+
+
+def _selection_bucket(candidate: dict[str, Any]) -> str:
+    alerts = candidate.get("alerts") or []
+    has_major_alert = any(alert.get("severity") in {"high", "medium"} for alert in alerts)
+    if candidate.get("synthetic_feasibility", {}).get("level") == "easy" and not has_major_alert:
+        return "easy_make"
+    if (candidate.get("property_predictions") or {}).get("overall_level") == "favorable":
+        return "low_risk"
+    if _safe_float((candidate.get("descriptor_deltas") or {}).get("logp")) < -0.2:
+        return "property_gain"
+    if candidate.get("preference_adjustment", 0) > 0:
+        return "feedback_match"
+    return "exploratory"
+
+
+def _safe_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _property_value(molecule: dict[str, Any], column: str | None) -> Any:

@@ -6,6 +6,8 @@ from typing import Any
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
+from app.services.askcos_client import query_askcos_retrosynthesis
+
 
 @dataclass(frozen=True)
 class RetroTemplate:
@@ -76,6 +78,10 @@ def propose_retrosynthesis_route(
 
     product_smiles = _canonical(smiles) or smiles
     source = _canonical(source_smiles) if source_smiles else None
+    askcos_route = query_askcos_retrosynthesis(product_smiles)
+    if askcos_route:
+        return askcos_route
+
     transform = transform_title or "Conservative analog transform"
     feasibility = synthetic_feasibility or {}
     template = _route_template(transform)
@@ -155,6 +161,7 @@ def propose_retrosynthesis_route(
         "steps": steps,
         "route_risks": _route_risks(template, feasibility),
         "chemist_note": _chemist_note(transform, feasibility, source, used_rdkit=bool(rdkit_plan)),
+        "metadata": {"engine": "rdkit_template_fallback"},
     }
 
 
