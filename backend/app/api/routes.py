@@ -40,6 +40,8 @@ from app.models.schemas import (
     ProjectCreateRequest,
     ProjectDetail,
     ProjectRecord,
+    RetrosynthesisRoute,
+    RetrosynthesisRouteRequest,
     SarSummaryRequest,
     SarSummaryResponse,
     SarWorkbenchRequest,
@@ -50,6 +52,7 @@ from app.models.schemas import (
 from app.services.clustering import cluster_molecules
 from app.services.commercial_analogs import find_similar_commercial_analogs, parse_commercial_catalog
 from app.services.column_inference import infer_assay_columns
+from app.services.data_curation import curate_records, summarize_curated_molecules
 from app.services.design_ideas import generate_design_ideas
 from app.services.design_proposal_report import (
     build_design_proposal_docx,
@@ -65,6 +68,7 @@ from app.services.pilot_package import build_pilot_package
 from app.services.portfolio_insights import generate_portfolio_insights
 from app.services.next_round_design import generate_next_round_designs
 from app.services.report_generator import build_briefing_docx, build_briefing_report
+from app.services.retrosynthesis import propose_retrosynthesis_route
 from app.services.sar_summary import generate_sar_summary
 from app.services.sar_workbench import build_sar_workbench
 from app.services.validation_benchmark import build_validation_benchmark
@@ -77,6 +81,7 @@ from app.storage.database import (
     get_molecule,
     get_molecules_by_ids,
     get_project,
+    get_upload,
     insert_molecules,
     list_molecules,
     list_molecules_for_project,
@@ -265,6 +270,9 @@ async def _ingest_upload(file: UploadFile, project_id: str | None = None) -> Upl
         records, skipped_count = parse_upload_file(stored_path, safe_name, upload_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    records, curation_report = curate_records(records, parser_skipped_count=skipped_count)
+    if not records:
+        raise HTTPException(status_code=400, detail="No valid compounds remained after parsing and curation.")
 
     if project_id and get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found.")
@@ -280,7 +288,8 @@ async def _ingest_upload(file: UploadFile, project_id: str | None = None) -> Upl
         project_id=project_id,
         filename=safe_name,
         imported_count=len(ids),
-        skipped_count=skipped_count,
+        skipped_count=skipped_count + int(curation_report.get("duplicate_count", 0)) + int(curation_report.get("invalid_count", 0)),
+        curation_report=curation_report,
         molecules=ordered_molecules,
     )
 
@@ -288,6 +297,13 @@ async def _ingest_upload(file: UploadFile, project_id: str | None = None) -> Upl
 @router.get("/molecules", response_model=List[MoleculeRecord])
 def get_molecules(upload_id: Optional[str] = Query(default=None)) -> List[MoleculeRecord]:
     return [MoleculeRecord(**molecule) for molecule in list_molecules(upload_id)]
+
+
+@router.get("/uploads/{upload_id}/curation-report")
+def get_upload_curation_report(upload_id: str) -> Dict[str, Any]:
+    if get_upload(upload_id) is None:
+        raise HTTPException(status_code=404, detail="Upload not found.")
+    return summarize_curated_molecules(list_molecules(upload_id))
 
 
 @router.get("/projects/{project_id}/molecules", response_model=List[MoleculeRecord])
@@ -441,6 +457,9 @@ def create_next_round_design(request: NextRoundDesignRequest) -> NextRoundDesign
             admet_columns=request.admet_columns,
             objectives=request.objectives,
             constraints=request.constraints,
+            refresh_token=request.refresh_token,
+            route_detail=request.route_detail,
+            exclude_smiles=request.exclude_smiles,
             count=request.count,
             preference_profile=preference_profile,
         )
@@ -448,6 +467,17 @@ def create_next_round_design(request: NextRoundDesignRequest) -> NextRoundDesign
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     designs["feedback"] = feedback_rows
     return NextRoundDesignResponse(**designs)
+
+
+@router.post("/design/retrosynthesis-route", response_model=RetrosynthesisRoute)
+def create_retrosynthesis_route(request: RetrosynthesisRouteRequest) -> RetrosynthesisRoute:
+    route = propose_retrosynthesis_route(
+        smiles=request.smiles,
+        source_smiles=request.source_smiles,
+        transform_title=request.transform_title,
+        synthetic_feasibility=request.synthetic_feasibility,
+    )
+    return RetrosynthesisRoute(**route)
 
 
 @router.post("/design/human", response_model=HumanDesignResponse)

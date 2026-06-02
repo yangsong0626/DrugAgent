@@ -1,4 +1,4 @@
-import { FlaskConical, FileText, LayoutDashboard, Network, Table2, UploadCloud } from "lucide-react";
+import { FlaskConical, FileText, LayoutDashboard, Network, Sparkles, Table2, UploadCloud } from "lucide-react";
 import { useMemo, useState } from "react";
 import { MoleculeTable } from "./components/MoleculeTable";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -8,7 +8,7 @@ import { SarPage } from "./pages/SarPage";
 import { UploadPage } from "./pages/UploadPage";
 import type { MoleculeRecord } from "./types/molecule";
 
-type Tab = "dashboard" | "upload" | "molecules" | "sar" | "design" | "report";
+type Tab = "dashboard" | "upload" | "molecules" | "sar" | "design" | "enumerate" | "report";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>("dashboard");
@@ -51,8 +51,12 @@ export default function App() {
             SAR
           </button>
           <button className={activeTab === "design" ? "active" : ""} onClick={() => setActiveTab("design")}>
-            <Network size={18} />
+            <Sparkles size={18} />
             Design
+          </button>
+          <button className={activeTab === "enumerate" ? "active" : ""} onClick={() => setActiveTab("enumerate")}>
+            <Network size={18} />
+            Enumerate
           </button>
           <button className={activeTab === "report" ? "active" : ""} onClick={() => setActiveTab("report")}>
             <FileText size={18} />
@@ -84,7 +88,8 @@ export default function App() {
         )}
         {activeTab === "molecules" && <MoleculeTable uploadId={uploadId} molecules={molecules} onMoleculesChange={setMolecules} />}
         {activeTab === "sar" && <SarPage uploadId={uploadId} projectId={projectId} />}
-        {activeTab === "design" && <DesignPage uploadId={uploadId} projectId={projectId} />}
+        {activeTab === "design" && <DesignPage uploadId={uploadId} projectId={projectId} mode="design" />}
+        {activeTab === "enumerate" && <DesignPage uploadId={uploadId} projectId={projectId} mode="enumerate" />}
         {activeTab === "report" && <ReportPage uploadId={uploadId} projectId={projectId} projectName={projectName} />}
       </main>
     </div>

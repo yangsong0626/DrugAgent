@@ -15,6 +15,11 @@ REACTIVE_SMARTS = (
     ("aniline", "c[NH2]", "low", "Aniline can carry tox or metabolic activation risk depending on context."),
     ("catechol", "c1c([OH])c([OH])cccc1", "medium", "Catechol may create oxidation and conjugation liabilities."),
 )
+REACTIVE_PATTERNS = tuple(
+    (name, Chem.MolFromSmarts(smarts), severity, message)
+    for name, smarts, severity, message in REACTIVE_SMARTS
+)
+PAINS_CATALOG: Any | None = None
 
 
 def medchem_alerts(smiles: str, descriptors: dict[str, Any] | None = None) -> list[dict[str, str]]:
@@ -53,22 +58,16 @@ def _property_alerts(descriptors: dict[str, Any]) -> list[dict[str, str]]:
 
 def _substructure_alerts(mol: Chem.Mol) -> list[dict[str, str]]:
     alerts = []
-    for name, smarts, severity, message in REACTIVE_SMARTS:
-        pattern = Chem.MolFromSmarts(smarts)
+    for name, pattern, severity, message in REACTIVE_PATTERNS:
         if pattern is not None and mol.HasSubstructMatch(pattern):
             alerts.append({"field": name, "severity": severity, "message": message})
     return alerts
 
 
 def _rdkit_filter_alerts(mol: Chem.Mol) -> list[dict[str, str]]:
-    try:
-        from rdkit.Chem import FilterCatalog
-    except ImportError:
+    catalog = _pains_catalog()
+    if catalog is None:
         return []
-
-    params = FilterCatalog.FilterCatalogParams()
-    params.AddCatalog(FilterCatalog.FilterCatalogParams.FilterCatalogs.PAINS)
-    catalog = FilterCatalog.FilterCatalog(params)
     matches = catalog.GetMatches(mol)
     return [
         {
@@ -78,6 +77,21 @@ def _rdkit_filter_alerts(mol: Chem.Mol) -> list[dict[str, str]]:
         }
         for match in matches[:3]
     ]
+
+
+def _pains_catalog() -> Any | None:
+    global PAINS_CATALOG
+    if PAINS_CATALOG is not None:
+        return PAINS_CATALOG
+    try:
+        from rdkit.Chem import FilterCatalog
+    except ImportError:
+        return None
+
+    params = FilterCatalog.FilterCatalogParams()
+    params.AddCatalog(FilterCatalog.FilterCatalogParams.FilterCatalogs.PAINS)
+    PAINS_CATALOG = FilterCatalog.FilterCatalog(params)
+    return PAINS_CATALOG
 
 
 def _dedupe_alerts(alerts: list[dict[str, str]]) -> list[dict[str, str]]:

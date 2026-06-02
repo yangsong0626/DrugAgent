@@ -10,7 +10,7 @@ The Dashboard also includes an investment readiness evidence pack. It scores val
 
 It also includes a customer pilot package generator. Instead of pitching a generic AI drug-discovery platform, the Dashboard now recommends buyer-specific pilot wedges for biotech, large pharma, and CRO/medchem consultants.
 
-The Design tab includes a human molecule sketcher loop powered by Ketcher. Chemists can load an agent proposal, directly edit atoms/bonds in a ChemDraw-like editor, evaluate RDKit descriptors/alerts/property proxies/synthetic feasibility, and save the human design as project feedback so later recommendations learn from chemist-authored structures. The design-space workflow saves generated analog libraries and RF model predictions to disk, so chemists can reload a ~10k candidate set without regenerating it.
+The Design tab includes a human molecule sketcher loop powered by Ketcher. Chemists can load an agent proposal, directly edit atoms/bonds in a ChemDraw-like editor, evaluate RDKit descriptors/alerts/property proxies/synthetic feasibility, and save the human design as project feedback so later recommendations learn from chemist-authored structures. The design-space workflow uses SyntheMol when configured, saves generated analog libraries and RF model predictions to disk, so chemists can reload a ~10k candidate set without regenerating it.
 
 The Design tab is optimized for weekly make/test decisions:
 
@@ -95,7 +95,7 @@ Try `sample_data/sar_example_compounds.csv` for a quick SAR-specific check.
 
 ## Design Space
 
-After uploading compounds, the Design tab can enumerate about 10k analog candidates from aromatic vectors in the uploaded structures, cluster the generated library, project it into a t-SNE design map, and show a representative structure for each cluster. If potency or ADMET assay columns are detected, the backend trains random forest regressors on the uploaded SAR table, saves checkpoints under `backend/data/model_checkpoints/`, and attaches predictions to the generated designs. The full design library is saved under `backend/data/design_artifacts/` and reused unless the request asks for a refresh.
+After uploading compounds, the Design tab can generate about 10k analog candidates with SyntheMol when a SyntheMol CLI and score model are configured. If SyntheMol is not configured, the backend uses a SyntheMol-style reaction-constrained fallback over medicinal chemistry building-block classes so the workflow remains usable. The generated library is clustered, projected into a t-SNE design map, and represented by one structure per cluster. If potency or ADMET assay columns are detected, the backend trains random forest regressors on the uploaded SAR table, saves checkpoints under `backend/data/model_checkpoints/`, and attaches predictions to the generated designs. The full design library is saved under `backend/data/design_artifacts/` and reused unless the request asks for a refresh.
 
 Design-space results are presented as medicinal chemistry lanes rather than a raw molecule dump. Each lane exposes representative structures, descriptor movement, RF prediction confidence, makeability labels, and strategy rationale so chemists can decide which clusters deserve synthesis attention.
 
@@ -104,6 +104,24 @@ curl -X POST http://localhost:8000/api/design/space \
   -H "Content-Type: application/json" \
   -d '{"upload_id":"UPLOAD_ID","target_count":10000}'
 ```
+
+Optional SyntheMol configuration:
+
+```bash
+pip install synthemol
+
+export SYNTHEMOL_COMMAND="synthemol"
+export SYNTHEMOL_SCORE_MODEL_PATHS="models/chemprop"
+export SYNTHEMOL_SCORE_TYPES="chemprop"
+export SYNTHEMOL_CHEMICAL_SPACES="real wuxi"
+export SYNTHEMOL_BUILDING_BLOCKS_SCORE_COLUMNS="activity"
+export SYNTHEMOL_SEARCH_TYPE="rl"
+export SYNTHEMOL_RL_MODEL_TYPE="chemprop"
+export SYNTHEMOL_RL_MODEL_PATHS="models/chemprop/fold_0/model_0/model.pt"
+export SYNTHEMOL_RL_PREDICTION_TYPES="classification"
+```
+
+Generated SyntheMol runs are stored under `backend/data/synthemol_generations/`. Set `SYNTHEMOL_MODE=required` if you want `/api/design/space` to fail instead of falling back when SyntheMol is not available.
 
 Annotate a human-authored sketch before saving it as feedback:
 

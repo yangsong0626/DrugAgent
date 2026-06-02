@@ -9,10 +9,25 @@ DB_PATH = DATA_DIR / "patent_sar.sqlite3"
 ARTIFACT_DIR = DATA_DIR / "artifacts"
 MODEL_CHECKPOINT_DIR = DATA_DIR / "model_checkpoints"
 DESIGN_ARTIFACT_DIR = DATA_DIR / "design_artifacts"
+SYNTHEMOL_GENERATION_DIR = DATA_DIR / "synthemol_generations"
 
 ASKCOS_API_BASE_URL = os.getenv("ASKCOS_API_BASE_URL", "").rstrip("/")
 ASKCOS_TREE_SEARCH_ENDPOINT = os.getenv("ASKCOS_TREE_SEARCH_ENDPOINT", "/api/tree-search/mcts/call-sync-without-token")
 ASKCOS_TIMEOUT_SECONDS = float(os.getenv("ASKCOS_TIMEOUT_SECONDS", "25"))
+
+SYNTHEMOL_MODE = os.getenv("SYNTHEMOL_MODE", "auto").strip().lower()
+SYNTHEMOL_COMMAND = os.getenv("SYNTHEMOL_COMMAND", "synthemol")
+SYNTHEMOL_SCORE_MODEL_PATHS = os.getenv("SYNTHEMOL_SCORE_MODEL_PATHS", "")
+SYNTHEMOL_SCORE_TYPES = os.getenv("SYNTHEMOL_SCORE_TYPES", "chemprop")
+SYNTHEMOL_CHEMICAL_SPACES = os.getenv("SYNTHEMOL_CHEMICAL_SPACES", "real wuxi")
+SYNTHEMOL_BUILDING_BLOCKS_SCORE_COLUMNS = os.getenv("SYNTHEMOL_BUILDING_BLOCKS_SCORE_COLUMNS", "")
+SYNTHEMOL_SEARCH_TYPE = os.getenv("SYNTHEMOL_SEARCH_TYPE", "rl")
+SYNTHEMOL_RL_MODEL_TYPE = os.getenv("SYNTHEMOL_RL_MODEL_TYPE", "chemprop")
+SYNTHEMOL_RL_MODEL_PATHS = os.getenv("SYNTHEMOL_RL_MODEL_PATHS", "")
+SYNTHEMOL_RL_MODEL_FINGERPRINT_TYPE = os.getenv("SYNTHEMOL_RL_MODEL_FINGERPRINT_TYPE", "rdkit")
+SYNTHEMOL_RL_PREDICTION_TYPES = os.getenv("SYNTHEMOL_RL_PREDICTION_TYPES", "regression")
+SYNTHEMOL_N_ROLLOUT = int(os.getenv("SYNTHEMOL_N_ROLLOUT", "10000"))
+SYNTHEMOL_TIMEOUT_SECONDS = float(os.getenv("SYNTHEMOL_TIMEOUT_SECONDS", "180"))
 
 
 def ensure_runtime_dirs() -> None:
@@ -21,3 +36,4 @@ def ensure_runtime_dirs() -> None:
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     MODEL_CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
     DESIGN_ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+    SYNTHEMOL_GENERATION_DIR.mkdir(parents=True, exist_ok=True)

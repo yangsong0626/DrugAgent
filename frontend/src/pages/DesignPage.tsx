@@ -14,6 +14,7 @@ import {
   Sparkles,
   ThumbsDown,
   ThumbsUp,
+  X,
 } from "lucide-react";
 import { Editor } from "ketcher-react";
 import "ketcher-react/dist/index.css";
@@ -24,6 +25,7 @@ import {
   analogStructureUrl,
   annotateHumanDesign,
   fetchCommercialCatalogs,
+  fetchRetrosynthesisRoute,
   generateDesignSpace,
   generateNextRoundDesign,
   inferAssayColumns,
@@ -45,10 +47,13 @@ import type {
 
 type RecommendationView = "balanced" | "top" | "easy" | "low-risk" | "all";
 type DesignFeedbackValue = "like" | "dislike";
+type AgentBriefTone = "blocked" | "ready" | "review" | "library" | "learned";
+type DesignPageMode = "design" | "enumerate";
 
 interface DesignPageProps {
   uploadId?: string;
   projectId?: string;
+  mode?: DesignPageMode;
 }
 
 const CLUSTER_COLORS = [
@@ -88,7 +93,52 @@ const FEEDBACK_REASONS: Record<DesignFeedbackValue, string[]> = {
   ],
 };
 
-export function DesignPage({ uploadId, projectId }: DesignPageProps) {
+const ENUMERATION_REACTIONS = [
+  {
+    id: "amide",
+    label: "Amide / ester coupling",
+    reaction: "acid vector + amine or alcohol block",
+    matchers: ["amide", "ester", "c(=o)", "amide_acid_bioisostere"],
+  },
+  {
+    id: "sulfonamide",
+    label: "Sulfonamide formation",
+    reaction: "sulfonyl vector + amine block",
+    matchers: ["sulfonamide", "sulfonyl"],
+  },
+  {
+    id: "aryl",
+    label: "Aryl cross-coupling",
+    reaction: "aryl vector + aryl or heteroaryl block",
+    matchers: ["aryl", "heteroaryl", "cross-coupling"],
+  },
+  {
+    id: "amination",
+    label: "Amination",
+    reaction: "aryl or alkyl vector + amine block",
+    matchers: ["amination", "basic", "amine"],
+  },
+  {
+    id: "ether",
+    label: "Ether / polar capping",
+    reaction: "heteroatom vector + polar block",
+    matchers: ["ether", "polar", "capping"],
+  },
+  {
+    id: "sp3",
+    label: "sp3 ring append",
+    reaction: "exit vector + saturated ring block",
+    matchers: ["sp3", "saturated"],
+  },
+  {
+    id: "double",
+    label: "Double-vector diversification",
+    reaction: "two reaction handles on one scaffold",
+    matchers: ["double", "two-step"],
+  },
+];
+
+export function DesignPage({ uploadId, projectId, mode = "design" }: DesignPageProps) {
   const [designSpace, setDesignSpace] = useState<DesignSpace | null>(null);
   const [nextRound, setNextRound] = useState<NextRoundDesign | null>(null);
   const [targetCount, setTargetCount] = useState(10000);
@@ -101,6 +151,7 @@ export function DesignPage({ uploadId, projectId }: DesignPageProps) {
   const [isRecommending, setIsRecommending] = useState(false);
   const [feedbackBySmiles, setFeedbackBySmiles] = useState<Record<string, DesignFeedbackRecord>>({});
   const [selectedRoute, setSelectedRoute] = useState<NextRoundRecommendation | null>(null);
+  const [isLoadingRoute, setIsLoadingRoute] = useState(false);
   const [commercialCatalogs, setCommercialCatalogs] = useState<CommercialCatalog[]>([]);
   const [selectedCatalogId, setSelectedCatalogId] = useState("");
   const [minCommercialSimilarity, setMinCommercialSimilarity] = useState(0.7);
@@ -115,6 +166,7 @@ export function DesignPage({ uploadId, projectId }: DesignPageProps) {
   const [humanDesign, setHumanDesign] = useState<HumanDesign | null>(null);
   const [isAnnotatingHumanDesign, setIsAnnotatingHumanDesign] = useState(false);
   const [isSavingHumanDesign, setIsSavingHumanDesign] = useState(false);
+  const [isSketcherOpen, setIsSketcherOpen] = useState(false);
   const [commercialSearchResult, setCommercialSearchResult] = useState<{
     recommendation: NextRoundRecommendation;
     result: CommercialAnalogSearch;
@@ -149,7 +201,12 @@ export function DesignPage({ uploadId, projectId }: DesignPageProps) {
     }
     setIsRecommending(true);
     setError(null);
+    const excludeSmiles = nextRound?.recommendations.map((recommendation) => recommendation.smiles) ?? [];
+    setNextRound(null);
+    setSelectedRoute(null);
+    setCommercialSearchResult(null);
     try {
+      const refreshToken = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const response = await generateNextRoundDesign({
           ...scope,
           potencyColumn: potencyColumn.trim() || undefined,
@@ -167,10 +224,11 @@ export function DesignPage({ uploadId, projectId }: DesignPageProps) {
             max_tpsa: 150,
             prefer_one_step_from_existing: true,
           },
+          refreshToken,
+          routeDetail: "preview",
+          excludeSmiles,
         });
       setNextRound(response);
-      setSelectedRoute(null);
-      setCommercialSearchResult(null);
       setFeedbackBySmiles(Object.fromEntries((response.feedback ?? []).map((item) => [item.smiles, item])));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not generate next-round designs.");
@@ -241,6 +299,30 @@ export function DesignPage({ uploadId, projectId }: DesignPageProps) {
     setSketchGoal(recommendation.property_goal ?? "Improve potency while preserving developability");
     setSketchNotes(recommendation.rationale);
     setHumanDesign(null);
+    setIsSketcherOpen(true);
+  }
+
+  async function handleViewRoute(recommendation: NextRoundRecommendation) {
+    setSelectedRoute(recommendation);
+    const engine = String(recommendation.retrosynthesis_route.metadata?.engine ?? "");
+    if (engine !== "fast_route_preview") {
+      return;
+    }
+    setIsLoadingRoute(true);
+    setError(null);
+    try {
+      const route = await fetchRetrosynthesisRoute({
+        smiles: recommendation.smiles,
+        sourceSmiles: recommendation.source_smiles,
+        transformTitle: recommendation.transform_title,
+        syntheticFeasibility: recommendation.synthetic_feasibility as unknown as Record<string, unknown>,
+      });
+      setSelectedRoute({ ...recommendation, retrosynthesis_route: route });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load the full synthesis route.");
+    } finally {
+      setIsLoadingRoute(false);
+    }
   }
 
   async function handleAnnotateHumanDesign(nextSmiles?: string) {
@@ -340,245 +422,380 @@ export function DesignPage({ uploadId, projectId }: DesignPageProps) {
   }, [designSpace, selectedCluster]);
 
   if (selectedRoute) {
-    return <SynthesisRoutePage recommendation={selectedRoute} onBack={() => setSelectedRoute(null)} />;
+    return <SynthesisRoutePage isLoadingRoute={isLoadingRoute} recommendation={selectedRoute} onBack={() => setSelectedRoute(null)} />;
   }
+
+  const isEnumerateMode = mode === "enumerate";
 
   return (
     <section className="page-section design-space-page">
-      <div className="section-heading with-actions">
+      <div className={isEnumerateMode ? "section-heading" : "section-heading with-actions"}>
         <div>
-          <p className="eyebrow">Design</p>
-          <h2>MedChem design cockpit</h2>
+          <p className="eyebrow">{isEnumerateMode ? "Enumerate" : "Design"}</p>
+          <h2>{isEnumerateMode ? "Reaction enumeration" : "MedChem idea design"}</h2>
         </div>
-        <div className="design-space-controls">
-          <label>
-            Recommendations
-            <input
-              min={1}
-              max={80}
-              step={1}
-              type="number"
-              value={recommendationCount}
-              onChange={(event) => setRecommendationCount(Number(event.target.value))}
-            />
-          </label>
-          <button className="primary-button" disabled={(!uploadId && !projectId) || isRecommending} onClick={handleNextRound}>
-            {isRecommending ? <Loader2 className="spin" size={16} /> : <Sparkles size={16} />}
-            Recommend next round
-          </button>
-        </div>
+        {!isEnumerateMode && (
+          <div className="design-space-controls">
+            <label>
+              Ideas
+              <input
+                min={1}
+                max={80}
+                step={1}
+                type="number"
+                value={recommendationCount}
+                onChange={(event) => setRecommendationCount(Number(event.target.value))}
+              />
+            </label>
+            <button className="primary-button" disabled={(!uploadId && !projectId) || isRecommending} onClick={handleNextRound}>
+              {isRecommending ? <Loader2 className="spin" size={16} /> : <Sparkles size={16} />}
+              Recommend ideas
+            </button>
+          </div>
+        )}
       </div>
 
-      <DesignWorkflowStrip uploadId={uploadId} projectId={projectId} designSpace={designSpace} nextRound={nextRound} humanDesign={humanDesign} />
-
-      <div className="next-round-controls">
-        <label>
-          Potency column
-          <input value={potencyColumn} onChange={(event) => setPotencyColumn(event.target.value)} placeholder="ic50_nm" />
-        </label>
-        <label>
-          ADMET columns
-          <input value={admetColumns} onChange={(event) => setAdmetColumns(event.target.value)} placeholder="clint, solubility" />
-        </label>
-      </div>
-
-      <CommercialCatalogPanel
-        catalogs={commercialCatalogs}
-        isUploading={isUploadingCatalog}
-        minSimilarity={minCommercialSimilarity}
-        selectedCatalogId={selectedCatalogId}
-        onCatalogChange={setSelectedCatalogId}
-        onMinSimilarityChange={setMinCommercialSimilarity}
-        onUpload={handleCommercialCatalogUpload}
-      />
-
-      {!uploadId && !projectId && <p className="status error">Upload CSV, SDF, or patent PDF compounds before designing.</p>}
+      {!uploadId && !projectId && <p className="status error">Upload CSV, SDF, or patent PDF compounds before {isEnumerateMode ? "enumerating." : "designing."}</p>}
       {error && <p className="status error">{error}</p>}
-      <HumanSketcherPanel
-        design={humanDesign}
-        isAnnotating={isAnnotatingHumanDesign}
-        isSaving={isSavingHumanDesign}
-        projectId={projectId}
-        sourceLabel={sketchSourceLabel}
-        sourceSmiles={sketchSourceSmiles}
-        smiles={sketchSmiles}
-        title={sketchTitle}
-        goal={sketchGoal}
-        notes={sketchNotes}
-        onAnnotate={handleAnnotateHumanDesign}
-        onClear={handleClearSketch}
-        onGoalChange={(value) => {
-          setSketchGoal(value);
-          setHumanDesign(null);
-        }}
-        onNotesChange={(value) => {
-          setSketchNotes(value);
-          setHumanDesign(null);
-        }}
-        onSave={handleSaveHumanDesign}
-        onSmilesChange={(value) => {
-          setSketchSmiles(value);
-          setHumanDesign(null);
-        }}
-        onTitleChange={(value) => {
-          setSketchTitle(value);
-          setHumanDesign(null);
-        }}
-      />
-      {nextRound ? (
-        <NextRoundPanel
-          design={nextRound}
-          feedbackBySmiles={feedbackBySmiles}
-          isSearchingCommercial={isSearchingCommercial}
-          onFeedback={handleFeedback}
-          onFindCommercial={handleFindCommercialAnalogs}
-          onSketch={handleOpenSketcher}
-          onViewRoute={setSelectedRoute}
-        />
-      ) : (
-        <NextRoundEmpty />
-      )}
-      {commercialSearchResult && <CommercialAnalogResults search={commercialSearchResult} />}
 
-      <div className="section-heading with-actions design-space-heading">
-        <div>
-          <p className="eyebrow">Design map</p>
-          <h2>Enumerated design space</h2>
-        </div>
-        <div className="design-space-controls">
-          <label>
-            Compounds
-            <input
-              min={1000}
-              max={15000}
-              step={1000}
-              type="number"
-              value={targetCount}
-              onChange={(event) => setTargetCount(Number(event.target.value))}
-            />
-          </label>
-          <label className="design-refresh-toggle">
-            <input
-              type="checkbox"
-              checked={forceDesignRefresh}
-              onChange={(event) => setForceDesignRefresh(event.target.checked)}
-            />
-            Refresh cache
-          </label>
-          <button className="primary-button" disabled={!uploadId || isDesigning} onClick={handleDesignSpace}>
-            {isDesigning ? <Loader2 className="spin" size={16} /> : <Sparkles size={16} />}
-            Load designs
-          </button>
-        </div>
-      </div>
-
-      {designSpace ? (
+      {!isEnumerateMode && (
         <>
-          <DesignDecisionStrip designSpace={designSpace} selectedCluster={selectedClusterSummary} />
-          <DesignLaneBoard
-            clusters={designSpace.clusters}
-            selectedCluster={selectedCluster}
-            onSelectCluster={setSelectedCluster}
-          />
-          <div className="design-space-layout">
-            <div className="tsne-panel">
-              <div className="tsne-header">
-                <div>
-                  <strong>{designSpace.generated_count.toLocaleString()} designed compounds</strong>
-                  <span>
-                    {designSpace.cluster_count} clusters · {designSpace.projection_method} · {designCacheLabel(designSpace.metadata)}
-                  </span>
-                  <span>{designModelLabel(designSpace.metadata)}</span>
-                </div>
-                <Network size={20} />
-              </div>
-              <TsneMap points={designSpace.points} selectedCluster={selectedCluster} onSelectCluster={setSelectedCluster} />
-            </div>
+          <div className="next-round-controls">
+            <label>
+              Potency column
+              <input value={potencyColumn} onChange={(event) => setPotencyColumn(event.target.value)} placeholder="ic50_nm" />
+            </label>
+            <label>
+              ADMET columns
+              <input value={admetColumns} onChange={(event) => setAdmetColumns(event.target.value)} placeholder="clint, solubility" />
+            </label>
+          </div>
 
-            <div className="cluster-representatives">
-              {selectedClusterSummary && <ClusterFocus cluster={selectedClusterSummary} />}
-              <div className="cluster-card-grid">
-                {designSpace.clusters.map((cluster) => (
-                  <ClusterCard
-                    cluster={cluster}
-                    isSelected={cluster.cluster_id === selectedCluster}
-                    key={cluster.cluster_id}
-                    onSelect={() => setSelectedCluster(cluster.cluster_id)}
-                  />
-                ))}
-              </div>
+          <DesignAgentBrief
+            admetColumns={admetColumns}
+            commercialCatalogs={commercialCatalogs}
+            designSpace={null}
+            humanDesign={humanDesign}
+            nextRound={nextRound}
+            potencyColumn={potencyColumn}
+            projectId={projectId}
+            uploadId={uploadId}
+          />
+
+          <div className="design-tool-strip">
+            <button className="secondary-button" onClick={() => setIsSketcherOpen(true)}>
+              <Pencil size={16} />
+              {humanDesign || sketchSmiles ? "Edit sketch" : "Open sketcher"}
+            </button>
+            {humanDesign ? (
+              <span className="design-tool-status success">
+                <CheckCircle2 size={15} />
+                Human design saved
+              </span>
+            ) : sketchSmiles ? (
+              <span className="design-tool-status">
+                <Pencil size={15} />
+                Sketch loaded
+              </span>
+            ) : null}
+            <details className="advanced-tools-drawer">
+              <summary>
+                <ShoppingCart size={16} />
+                REAL catalog
+              </summary>
+              <CommercialCatalogPanel
+                catalogs={commercialCatalogs}
+                isUploading={isUploadingCatalog}
+                minSimilarity={minCommercialSimilarity}
+                selectedCatalogId={selectedCatalogId}
+                onCatalogChange={setSelectedCatalogId}
+                onMinSimilarityChange={setMinCommercialSimilarity}
+                onUpload={handleCommercialCatalogUpload}
+              />
+            </details>
+          </div>
+
+          {isSketcherOpen && (
+            <HumanSketcherPanel
+              design={humanDesign}
+              isAnnotating={isAnnotatingHumanDesign}
+              isSaving={isSavingHumanDesign}
+              projectId={projectId}
+              sourceLabel={sketchSourceLabel}
+              sourceSmiles={sketchSourceSmiles}
+              smiles={sketchSmiles}
+              title={sketchTitle}
+              goal={sketchGoal}
+              notes={sketchNotes}
+              onAnnotate={handleAnnotateHumanDesign}
+              onClear={handleClearSketch}
+              onClose={() => setIsSketcherOpen(false)}
+              onGoalChange={(value) => {
+                setSketchGoal(value);
+                setHumanDesign(null);
+              }}
+              onNotesChange={(value) => {
+                setSketchNotes(value);
+                setHumanDesign(null);
+              }}
+              onSave={handleSaveHumanDesign}
+              onSmilesChange={(value) => {
+                setSketchSmiles(value);
+                setHumanDesign(null);
+              }}
+              onTitleChange={(value) => {
+                setSketchTitle(value);
+                setHumanDesign(null);
+              }}
+            />
+          )}
+          {nextRound ? (
+            <NextRoundPanel
+              design={nextRound}
+              feedbackBySmiles={feedbackBySmiles}
+              isSearchingCommercial={isSearchingCommercial}
+              onFeedback={handleFeedback}
+              onFindCommercial={handleFindCommercialAnalogs}
+              onSketch={handleOpenSketcher}
+              onViewRoute={handleViewRoute}
+            />
+          ) : (
+            <NextRoundEmpty />
+          )}
+          {commercialSearchResult && <CommercialAnalogResults search={commercialSearchResult} />}
+        </>
+      )}
+
+      {isEnumerateMode && (
+        <>
+          <EnumerateReactionPanel designSpace={designSpace} />
+
+          <div className="section-heading with-actions design-space-heading">
+            <div>
+              <p className="eyebrow">Library</p>
+              <h2>SyntheMol reaction space</h2>
+            </div>
+            <div className="design-space-controls">
+              <label>
+                Compounds
+                <input
+                  min={1000}
+                  max={15000}
+                  step={1000}
+                  type="number"
+                  value={targetCount}
+                  onChange={(event) => setTargetCount(Number(event.target.value))}
+                />
+              </label>
+              <label className="design-refresh-toggle">
+                <input
+                  type="checkbox"
+                  checked={forceDesignRefresh}
+                  onChange={(event) => setForceDesignRefresh(event.target.checked)}
+                />
+                Force refresh
+              </label>
+              <button className="primary-button" disabled={!uploadId || isDesigning} onClick={handleDesignSpace}>
+                {isDesigning ? <Loader2 className="spin" size={16} /> : <Sparkles size={16} />}
+                {designSpace ? (forceDesignRefresh ? "Refresh enumeration" : "Reload library") : "Enumerate library"}
+              </button>
             </div>
           </div>
+
+          {designSpace ? (
+            <>
+              <DesignDecisionStrip designSpace={designSpace} selectedCluster={selectedClusterSummary} />
+              <DesignLaneBoard
+                clusters={designSpace.clusters}
+                selectedCluster={selectedCluster}
+                onSelectCluster={setSelectedCluster}
+              />
+              <div className="design-space-layout">
+                <div className="tsne-panel">
+                  <div className="tsne-header">
+                    <div>
+                      <strong>{designSpace.generated_count.toLocaleString()} enumerated compounds</strong>
+                      <span>
+                        {designSpace.cluster_count} clusters · {designSpace.projection_method} · {designCacheLabel(designSpace.metadata)}
+                      </span>
+                      <span>{designModelLabel(designSpace.metadata)}</span>
+                    </div>
+                    <Network size={20} />
+                  </div>
+                  <TsneMap points={designSpace.points} selectedCluster={selectedCluster} onSelectCluster={setSelectedCluster} />
+                </div>
+
+                <div className="cluster-representatives">
+                  {selectedClusterSummary && <ClusterFocus cluster={selectedClusterSummary} />}
+                  <div className="cluster-card-grid">
+                    {designSpace.clusters.map((cluster) => (
+                      <ClusterCard
+                        cluster={cluster}
+                        isSelected={cluster.cluster_id === selectedCluster}
+                        key={cluster.cluster_id}
+                        onSelect={() => setSelectedCluster(cluster.cluster_id)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="design-space-empty">
+              <Sparkles size={28} />
+              <strong>No enumerated library yet.</strong>
+              <span>Run SyntheMol reactions to create clustered molecule choices.</span>
+            </div>
+          )}
         </>
-      ) : (
-        <div className="design-space-empty">
-          <Sparkles size={28} />
-          <strong>Generate an enumerated design library from the uploaded data.</strong>
-          <span>The map will cluster designed structures and surface one representative compound per cluster.</span>
-        </div>
       )}
     </section>
   );
 }
 
-function NextRoundEmpty() {
-  return (
-    <div className="next-round-empty">
-      <Sparkles size={24} />
-      <strong>Generate a prioritized make/test list from the uploaded SAR.</strong>
-      <span>Recommendations include descriptor movement, medchem alerts, and synthesis feasibility.</span>
-    </div>
-  );
-}
-
-function DesignWorkflowStrip({
+function DesignAgentBrief({
   uploadId,
   projectId,
   designSpace,
   nextRound,
   humanDesign,
+  commercialCatalogs,
+  potencyColumn,
+  admetColumns,
 }: {
   uploadId?: string;
   projectId?: string;
   designSpace: DesignSpace | null;
   nextRound: NextRoundDesign | null;
   humanDesign: HumanDesign | null;
+  commercialCatalogs: CommercialCatalog[];
+  potencyColumn: string;
+  admetColumns: string;
 }) {
-  const hasScope = Boolean(uploadId || projectId);
-  const steps = [
-    {
-      label: "Upload SAR",
-      detail: hasScope ? "Data connected" : "Waiting for compounds",
-      state: hasScope ? "done" : "active",
-    },
-    {
-      label: "Rank next round",
-      detail: nextRound ? `${nextRound.recommendations.length} candidates` : "Ready for SAR ranking",
-      state: nextRound ? "done" : hasScope ? "active" : "pending",
-    },
-    {
-      label: "Map 10k designs",
-      detail: designSpace ? `${designSpace.generated_count.toLocaleString()} cached choices` : "Generate broad choices",
-      state: designSpace ? "done" : uploadId ? "active" : "pending",
-    },
-    {
-      label: "Chemist edits",
-      detail: humanDesign ? "Human design captured" : "Sketch and teach the agent",
-      state: humanDesign ? "done" : "pending",
-    },
-  ];
+  const brief = buildDesignAgentBrief({
+    uploadId,
+    projectId,
+    designSpace,
+    nextRound,
+    humanDesign,
+    commercialCatalogs,
+    potencyColumn,
+    admetColumns,
+  });
 
   return (
-    <div className="design-workflow-strip" aria-label="Design workflow status">
-      {steps.map((step, index) => (
-        <div className={`workflow-step ${step.state}`} key={step.label}>
-          <span className="workflow-index">{index + 1}</span>
-          <div>
-            <strong>{step.label}</strong>
-            <small>{step.detail}</small>
-          </div>
-        </div>
-      ))}
+    <div className={`design-agent-brief ${brief.tone}`}>
+      <div className="agent-brief-icon">{agentBriefIcon(brief.tone)}</div>
+      <div className="agent-brief-copy">
+        <span>{brief.label}</span>
+        <strong>{brief.headline}</strong>
+        <p>{brief.detail}</p>
+      </div>
+      <div className="agent-brief-chips">
+        {brief.chips.map((chip) => (
+          <span key={chip}>{chip}</span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function buildDesignAgentBrief({
+  uploadId,
+  projectId,
+  designSpace,
+  nextRound,
+  humanDesign,
+  commercialCatalogs,
+  potencyColumn,
+  admetColumns,
+}: {
+  uploadId?: string;
+  projectId?: string;
+  designSpace: DesignSpace | null;
+  nextRound: NextRoundDesign | null;
+  humanDesign: HumanDesign | null;
+  commercialCatalogs: CommercialCatalog[];
+  potencyColumn: string;
+  admetColumns: string;
+}): { tone: AgentBriefTone; label: string; headline: string; detail: string; chips: string[] } {
+  const hasScope = Boolean(uploadId || projectId);
+  const admetCount = splitColumns(admetColumns).length;
+  const endpoint = potencyColumn.trim() || nextRound?.potency_column || "potency endpoint";
+  const catalogChip = `${commercialCatalogs.length} REAL catalog${commercialCatalogs.length === 1 ? "" : "s"}`;
+
+  if (!hasScope) {
+    return {
+      tone: "blocked",
+      label: "Agent readout",
+      headline: "Upload SAR to start design reasoning",
+      detail: "The agent needs project compounds before it can score analogs, train RF models, or rank make/test choices.",
+      chips: ["No compounds", catalogChip, "Waiting for endpoint"],
+    };
+  }
+
+  if (humanDesign) {
+    return {
+      tone: "learned",
+      label: "Learning signal",
+      headline: "Human preference captured",
+      detail: `${humanDesign.transform_title || humanDesign.name} is now a positive chemist signal for future ranking.`,
+      chips: [humanDesign.synthetic_feasibility.level, humanDesign.property_predictions.overall_level, compactGoal(humanDesign.property_goal)],
+    };
+  }
+
+  if (!nextRound) {
+    return {
+      tone: "ready",
+      label: "Next move",
+      headline: "Rank the next make/test list",
+      detail: `${endpoint} will anchor potency; ${admetCount ? `${admetCount} ADMET column${admetCount === 1 ? "" : "s"}` : "descriptor guardrails"} will shape MPO.`,
+      chips: [projectId ? "Project feedback on" : "Upload scope", endpoint, catalogChip],
+    };
+  }
+
+  const counts = recommendationCounts(nextRound.recommendations);
+  const makeNowCount = nextRound.recommendations.filter((recommendation) => makeDecisionLabel(recommendation) === "Make now").length;
+  const actionableCount = makeNowCount || counts.easy;
+  const pick = selectAgentPick(nextRound.recommendations);
+
+  if (designSpace) {
+    const modelSummary = modelConfidenceSummary(designSpace.metadata);
+    return {
+      tone: "library",
+      label: "Decision state",
+      headline: "Shortlist and design library are ready",
+      detail: pick
+        ? `Agent pick: ${pick.transform_title ?? pick.name}; ${designSpace.cluster_count} clusters keep broader chemistry choices available.`
+        : `${designSpace.cluster_count} clusters keep broader chemistry choices available.`,
+      chips: [`${nextRound.recommendations.length} ranked`, `${designSpace.generated_count.toLocaleString()} saved`, modelSummary.label],
+    };
+  }
+
+  return {
+    tone: "review",
+    label: "Agent pick",
+    headline: pick ? `${pick.transform_title ?? pick.name}` : "Review the ranked shortlist",
+    detail: pick
+      ? `${makeDecisionLabel(pick)} · ${actionableCount} actionable candidate${actionableCount === 1 ? "" : "s"} · ${counts.lowRisk} low-risk.`
+      : `${counts.easy} easy-make candidates and ${counts.lowRisk} low-risk candidates are ready for review.`,
+    chips: [`${nextRound.recommendations.length} ranked`, `${counts.easy} easy make`, `${counts.lowRisk} low risk`],
+  };
+}
+
+function agentBriefIcon(tone: AgentBriefTone) {
+  if (tone === "blocked") return <AlertTriangle size={20} />;
+  if (tone === "learned") return <CheckCircle2 size={20} />;
+  if (tone === "library") return <Network size={20} />;
+  return <Sparkles size={20} />;
+}
+
+function NextRoundEmpty() {
+  return (
+    <div className="next-round-empty">
+      <Sparkles size={24} />
+      <strong>No next-round list yet.</strong>
+      <span>Choose endpoints, then recommend.</span>
     </div>
   );
 }
@@ -646,6 +863,35 @@ function DesignLaneBoard({
   );
 }
 
+function EnumerateReactionPanel({ designSpace }: { designSpace: DesignSpace | null }) {
+  return (
+    <div className="enumerate-reaction-panel">
+      <div className="enumerate-reaction-header">
+        <div>
+          <p className="eyebrow">Reaction menu</p>
+          <h3>Enumeration chemistry</h3>
+        </div>
+        <span>{designSpace ? `${designSpace.generated_count.toLocaleString()} molecules` : "Ready to enumerate"}</span>
+      </div>
+      <div className="enumerate-reaction-grid">
+        {ENUMERATION_REACTIONS.map((reaction) => {
+          const count = reactionDesignCount(designSpace, reaction.matchers);
+          return (
+            <div className="enumerate-reaction-card" key={reaction.id}>
+              <div>
+                <FlaskConical size={18} />
+                <strong>{reaction.label}</strong>
+              </div>
+              <span>{reaction.reaction}</span>
+              <small>{count === null ? "available" : `${count.toLocaleString()} molecules`}</small>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function HumanSketcherPanel({
   smiles,
   sourceSmiles,
@@ -664,6 +910,7 @@ function HumanSketcherPanel({
   onAnnotate,
   onSave,
   onClear,
+  onClose,
 }: {
   smiles: string;
   sourceSmiles: string;
@@ -682,6 +929,7 @@ function HumanSketcherPanel({
   onAnnotate: (smiles?: string) => void;
   onSave: (smiles?: string) => void;
   onClear: () => void;
+  onClose: () => void;
 }) {
   const ketcherRef = useRef<Ketcher | null>(null);
   const [isKetcherReady, setIsKetcherReady] = useState(false);
@@ -717,8 +965,8 @@ function HumanSketcherPanel({
       <div className="human-sketcher-header">
         <div>
           <p className="eyebrow">Human design loop</p>
-          <h3>ChemDraw-style molecule sketcher</h3>
-          <span>{sourceLabel ? `Editing ${sourceLabel}` : "Draw atoms and bonds directly, then save the structure as chemist preference."}</span>
+          <h3>Molecule sketcher</h3>
+          <span>{sourceLabel ? `Editing ${sourceLabel}` : "Chemist-authored structure"}</span>
         </div>
         <div className="human-sketcher-actions">
           <button className="secondary-button" disabled={!isKetcherReady} onClick={handleUseDrawing}>
@@ -735,6 +983,9 @@ function HumanSketcherPanel({
           </button>
           <button className="icon-button" onClick={onClear} title="Clear sketcher">
             <Eraser size={16} />
+          </button>
+          <button className="icon-button" onClick={onClose} title="Hide sketcher">
+            <X size={16} />
           </button>
         </div>
       </div>
@@ -820,9 +1071,8 @@ function HumanSketcherPanel({
             <>
               <div className="sketch-status muted">
                 <Pencil size={16} />
-                <span>Evaluate to compute descriptors, alerts, synthesis risk, and learning signal.</span>
+                <span>Evaluate to preview properties.</span>
               </div>
-              <p>Saved human sketches become positive project feedback, so future agent proposals are reranked toward the chemist’s preferred descriptor moves and design goals.</p>
             </>
           )}
         </div>
@@ -900,6 +1150,7 @@ function NextRoundPanel({
   const [view, setView] = useState<RecommendationView>("balanced");
   const visibleRecommendations = useMemo(() => recommendationView(design.recommendations, view), [design.recommendations, view]);
   const counts = useMemo(() => recommendationCounts(design.recommendations), [design.recommendations]);
+  const agentPick = useMemo(() => selectAgentPick(design.recommendations), [design.recommendations]);
 
   return (
     <div className="next-round-panel">
@@ -938,14 +1189,12 @@ function NextRoundPanel({
           <span>{design.recommendations.length}</span>
         </button>
       </div>
-      <div className="recommendation-view-summary">
-        Showing {visibleRecommendations.length} designs from the {formatStrategyLabel(design.metadata.selection_strategy)} selector.
-      </div>
       <div className="recommendation-grid">
         {visibleRecommendations.map((recommendation) => (
           <RecommendationCard
             feedback={feedbackBySmiles[recommendation.smiles]?.feedback}
             isSearchingCommercial={isSearchingCommercial}
+            isAgentPick={recommendation.smiles === agentPick?.smiles}
             onFeedback={onFeedback}
             onFindCommercial={onFindCommercial}
             onSketch={onSketch}
@@ -963,6 +1212,7 @@ function RecommendationCard({
   recommendation,
   feedback,
   isSearchingCommercial,
+  isAgentPick,
   onFeedback,
   onFindCommercial,
   onSketch,
@@ -971,6 +1221,7 @@ function RecommendationCard({
   recommendation: NextRoundRecommendation;
   feedback?: string;
   isSearchingCommercial: boolean;
+  isAgentPick: boolean;
   onFeedback: (recommendation: NextRoundRecommendation, feedback: DesignFeedbackValue, reason?: string) => void;
   onFindCommercial: (recommendation: NextRoundRecommendation) => void;
   onSketch: (recommendation: NextRoundRecommendation) => void;
@@ -980,14 +1231,25 @@ function RecommendationCard({
   const feasibility = recommendation.synthetic_feasibility;
   const [feedbackReason, setFeedbackReason] = useState(defaultFeedbackReason(recommendation));
   return (
-    <article className={`recommendation-card priority-${recommendation.priority}`}>
+    <article className={`recommendation-card priority-${recommendation.priority}${isAgentPick ? " agent-pick" : ""}`}>
       <div className="recommendation-topline">
-        <span>{recommendation.priority}</span>
+        <div className="recommendation-priority-row">
+          <span>{recommendation.priority}</span>
+          {isAgentPick && (
+            <b className="agent-pick-badge">
+              <Sparkles size={12} />
+              Agent pick
+            </b>
+          )}
+        </div>
         <strong>{(recommendation.quality_score ?? recommendation.score).toFixed(1)}</strong>
       </div>
       <div className="quality-line">
         <span>{bucketLabel(recommendation.selection_bucket)}</span>
         <small>rank {recommendation.score.toFixed(1)}</small>
+        {recommendation.novelty_score !== null && recommendation.novelty_score !== undefined && (
+          <small>novelty {Math.round(recommendation.novelty_score * 100)}%</small>
+        )}
       </div>
       {recommendation.preference_adjustment !== 0 && (
         <div className={recommendation.preference_adjustment > 0 ? "preference-chip positive" : "preference-chip negative"}>
@@ -998,42 +1260,33 @@ function RecommendationCard({
       <img src={analogStructureUrl(recommendation.smiles)} alt={recommendation.name} />
       <h3>{recommendation.transform_title ?? recommendation.name}</h3>
       <p>{recommendation.expected_benefit}</p>
-      <LabMeetingBrief recommendation={recommendation} />
-      {recommendation.selection_reasons.length > 0 && (
-        <div className="selection-reason-row">
-          {recommendation.selection_reasons.slice(0, 3).map((reason) => (
-            <span key={reason}>{reason}</span>
-          ))}
-        </div>
-      )}
-      <div className="feasibility-line">
-        {feasibility.level === "easy" ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
-        <span>
-          {feasibility.level} synthesis · {Math.round(feasibility.score * 100)}%
-        </span>
+      <div className="recommendation-hypothesis">
+        <Sparkles size={14} />
+        <span>{recommendation.design_hypothesis ?? "Focused SAR hypothesis with route and property checks."}</span>
       </div>
-      {recommendation.property_predictions && <PropertyPredictionChips predictionBundle={recommendation.property_predictions} />}
-      <button className="route-link-button" onClick={() => onViewRoute(recommendation)} title="Open full synthesis route">
-        <FlaskConical size={15} />
-        View synthesis route
-      </button>
-      <button className="route-link-button sketch-variant-button" onClick={() => onSketch(recommendation)} title="Load this molecule in the human sketcher">
-        <Pencil size={15} />
-        Sketch variant
-      </button>
-      <button className="route-link-button commercial-search-button" disabled={isSearchingCommercial} onClick={() => onFindCommercial(recommendation)} title="Find high-similarity Enamine REAL analogs">
-        {isSearchingCommercial ? <Loader2 className="spin" size={15} /> : <ShoppingCart size={15} />}
-        Enamine REAL analogs
-      </button>
-      <small>{alert ? alert.message : recommendation.main_risk}</small>
-      <label className="feedback-reason-select">
-        Feedback reason
-        <select value={feedbackReason} onChange={(event) => setFeedbackReason(event.target.value)}>
-          {[...FEEDBACK_REASONS.like, ...FEEDBACK_REASONS.dislike].map((reason) => (
-            <option key={reason} value={reason}>{reason}</option>
-          ))}
-        </select>
-      </label>
+      <div className="recommendation-signal-row">
+        <div className="feasibility-line">
+          {feasibility.level === "easy" ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+          <span>
+            {feasibility.level} synthesis · {Math.round(feasibility.score * 100)}%
+          </span>
+        </div>
+        {recommendation.property_predictions && <PropertyPredictionChips predictionBundle={recommendation.property_predictions} />}
+      </div>
+      <div className="recommendation-card-actions">
+        <button className="route-link-button" onClick={() => onViewRoute(recommendation)} title="Open full synthesis route">
+          <FlaskConical size={15} />
+          Route
+        </button>
+        <button className="route-link-button sketch-variant-button" onClick={() => onSketch(recommendation)} title="Load this molecule in the human sketcher">
+          <Pencil size={15} />
+          Sketch
+        </button>
+        <button className="route-link-button commercial-search-button" disabled={isSearchingCommercial} onClick={() => onFindCommercial(recommendation)} title="Find high-similarity Enamine REAL analogs">
+          {isSearchingCommercial ? <Loader2 className="spin" size={15} /> : <ShoppingCart size={15} />}
+          REAL
+        </button>
+      </div>
       <div className="feedback-row" aria-label="Design feedback">
         <button className={feedback === "like" ? "active" : ""} onClick={() => onFeedback(recommendation, "like", feedbackReason)} title="Like this design">
           <ThumbsUp size={15} />
@@ -1045,7 +1298,24 @@ function RecommendationCard({
         </button>
       </div>
       <details>
-        <summary>Rationale</summary>
+        <summary>Details</summary>
+        <LabMeetingBrief recommendation={recommendation} />
+        {recommendation.selection_reasons.length > 0 && (
+          <div className="selection-reason-row">
+            {recommendation.selection_reasons.slice(0, 3).map((reason) => (
+              <span key={reason}>{reason}</span>
+            ))}
+          </div>
+        )}
+        <small>{alert ? alert.message : recommendation.main_risk}</small>
+        <label className="feedback-reason-select">
+          Feedback reason
+          <select value={feedbackReason} onChange={(event) => setFeedbackReason(event.target.value)}>
+            {[...FEEDBACK_REASONS.like, ...FEEDBACK_REASONS.dislike].map((reason) => (
+              <option key={reason} value={reason}>{reason}</option>
+            ))}
+          </select>
+        </label>
         <p>{recommendation.rationale}</p>
         {recommendation.preference_reasons.length > 0 && (
           <ul className="preference-reasons">
@@ -1102,6 +1372,28 @@ function recommendationCounts(recommendations: NextRoundRecommendation[]) {
     easy: recommendations.filter((recommendation) => recommendation.synthetic_feasibility.level === "easy").length,
     lowRisk: recommendations.filter((recommendation) => !hasMajorAlert(recommendation) && recommendation.property_predictions.overall_level !== "risk").length,
   };
+}
+
+function selectAgentPick(recommendations: NextRoundRecommendation[]) {
+  return recommendations.reduce<NextRoundRecommendation | null>((best, recommendation) => {
+    if (!best) return recommendation;
+    return agentPickScore(recommendation) > agentPickScore(best) ? recommendation : best;
+  }, null);
+}
+
+function agentPickScore(recommendation: NextRoundRecommendation) {
+  let score = recommendation.quality_score ?? recommendation.score;
+  if (recommendation.priority === "high") score += 2;
+  if (recommendation.synthetic_feasibility.level === "easy") score += 8;
+  if (recommendation.synthetic_feasibility.level === "moderate") score += 3;
+  if (recommendation.synthetic_feasibility.level === "hard") score -= 8;
+  if (recommendation.retrosynthesis_route.confidence === "high") score += 3;
+  if (recommendation.retrosynthesis_route.confidence === "low") score -= 5;
+  if (recommendation.property_predictions.overall_level === "favorable") score += 5;
+  if (recommendation.property_predictions.overall_level === "caution") score -= 2;
+  if (recommendation.property_predictions.overall_level === "risk") score -= 7;
+  if (hasMajorAlert(recommendation)) score -= 7;
+  return score + Math.max(-6, Math.min(6, recommendation.preference_adjustment || 0));
 }
 
 function defaultFeedbackReason(recommendation: NextRoundRecommendation) {
@@ -1162,14 +1454,10 @@ function bucketLabel(bucket: string | null) {
   if (bucket === "easy_make") return "Easy make";
   if (bucket === "low_risk") return "Low risk";
   if (bucket === "property_gain") return "Property gain";
+  if (bucket === "novel_vector") return "Novel vector";
   if (bucket === "feedback_match") return "Feedback match";
   if (bucket === "exploratory") return "Exploratory";
   return "Balanced";
-}
-
-function formatStrategyLabel(value: unknown) {
-  if (value === "balanced_quality_diversity") return "balanced quality and diversity";
-  return String(value || "ranked");
 }
 
 function CommercialCatalogPanel({
@@ -1193,8 +1481,8 @@ function CommercialCatalogPanel({
     <div className="commercial-catalog-panel">
       <div>
         <p className="eyebrow">Commercial analogs</p>
-        <strong>Search high-similarity Enamine REAL analogs</strong>
-        <span>Upload Enamine REAL `.cxsmiles`, `.cxsmiles.bz2`, `.smi`, `.txt`, CSV, or SDF files. Default threshold is 0.70 Tanimoto.</span>
+        <strong>REAL catalog</strong>
+        <span>{catalogs.length ? `${catalogs.length} catalog${catalogs.length === 1 ? "" : "s"} available` : "Upload or use the default catalog"}</span>
       </div>
       <div className="commercial-controls">
         <label className="catalog-upload-button">
@@ -1286,7 +1574,15 @@ function CommercialAnalogResults({
   );
 }
 
-function SynthesisRoutePage({ recommendation, onBack }: { recommendation: NextRoundRecommendation; onBack: () => void }) {
+function SynthesisRoutePage({
+  recommendation,
+  isLoadingRoute,
+  onBack,
+}: {
+  recommendation: NextRoundRecommendation;
+  isLoadingRoute: boolean;
+  onBack: () => void;
+}) {
   const route = recommendation.retrosynthesis_route;
   return (
     <section className="page-section synthesis-route-page">
@@ -1302,6 +1598,12 @@ function SynthesisRoutePage({ recommendation, onBack }: { recommendation: NextRo
           <span>
             {route.route_type} · {route.confidence} confidence · {recommendation.synthetic_feasibility.level} synthesis
           </span>
+          {isLoadingRoute && (
+            <span className="route-loading-line">
+              <Loader2 className="spin" size={14} />
+              Loading full route analysis
+            </span>
+          )}
         </div>
       </div>
 
@@ -1456,6 +1758,12 @@ function compactSchemeText(value: string) {
   return firstClause.length > 76 ? `${firstClause.slice(0, 73)}...` : firstClause;
 }
 
+function compactGoal(value: string) {
+  const cleaned = value.trim();
+  if (!cleaned) return "chemist goal";
+  return cleaned.length > 28 ? `${cleaned.slice(0, 25)}...` : cleaned;
+}
+
 function formatMaybeNumber(value: number | string | null | undefined) {
   if (value === null || value === undefined || value === "") return "-";
   const numeric = Number(value);
@@ -1593,6 +1901,9 @@ function predictionConfidenceLabel(trainingRows: number) {
 }
 
 function designCacheLabel(metadata: Record<string, unknown>) {
+  const engine = String(metadata.generation_engine ?? "");
+  if (engine === "synthemol-cli") return "SyntheMol library";
+  if (engine === "synthemol-style-fallback") return "SyntheMol-style library";
   return metadata.cache_status === "hit" ? "cached library" : "saved library";
 }
 
@@ -1631,10 +1942,11 @@ function modelConfidenceSummary(metadata: Record<string, unknown>) {
 function buildDesignLanes(clusters: DesignSpaceCluster[]) {
   const laneSeeds = [
     { id: "potency", label: "Potency exploration", summary: "high-score representatives" },
-    { id: "solubility", label: "Solubility rescue", summary: "lower LogP / higher polarity" },
-    { id: "clearance", label: "Clearance reduction", summary: "balanced size and lipophilicity" },
-    { id: "low-risk", label: "Low-risk fast follows", summary: "compact make/test analogs" },
-    { id: "polar", label: "Polar vector scan", summary: "TPSA and H-bond movement" },
+    { id: "scaffold-hop", label: "Heteroaryl hops", summary: "ring and electronics swaps" },
+    { id: "sp3", label: "sp3 escape", summary: "shape and exit-vector diversity" },
+    { id: "bioisostere", label: "Bioisostere vectors", summary: "amide, acid, sulfonyl replacements" },
+    { id: "solubility", label: "Solubility rescue", summary: "polar caps and basic tails" },
+    { id: "double", label: "Double-vector SAR", summary: "two-site exploration probes" },
     { id: "diverse", label: "Diverse choices", summary: "large exploratory reservoirs" },
   ].map((lane) => ({ ...lane, clusterIds: [] as number[], compoundCount: 0 }));
 
@@ -1643,20 +1955,22 @@ function buildDesignLanes(clusters: DesignSpaceCluster[]) {
     const props = point.properties ?? {};
     const logp = Number(props.logp);
     const tpsa = Number(props.tpsa);
-    const mw = Number(props.mol_weight);
-    const hbd = Number(props.hbd);
+    const strategy = String(props.design_strategy ?? "");
+    const mode = String(props.substitution_mode ?? "");
     const laneId =
-      point.score >= 72 && Object.keys(point.model_predictions ?? {}).length > 0
+      mode === "double-vector"
+        ? "double"
+        : strategy.includes("aryl_heteroaryl")
+          ? "scaffold-hop"
+          : strategy.includes("sp3")
+            ? "sp3"
+            : strategy.includes("amide") || strategy.includes("sulfonyl")
+              ? "bioisostere"
+              : strategy.includes("basic") || strategy.includes("polar") || Number.isFinite(logp) && logp <= 2.6 && Number.isFinite(tpsa) && tpsa >= 75
+                ? "solubility"
+                : point.score >= 72 && Object.keys(point.model_predictions ?? {}).length > 0
         ? "potency"
-        : Number.isFinite(logp) && logp <= 2.6 && Number.isFinite(tpsa) && tpsa >= 75
-          ? "solubility"
-          : Number.isFinite(logp) && logp <= 3.8 && Number.isFinite(mw) && mw <= 500
-            ? "clearance"
-            : Number.isFinite(mw) && mw <= 430 && point.score >= 62
-              ? "low-risk"
-              : Number.isFinite(tpsa) && tpsa >= 95 || Number.isFinite(hbd) && hbd >= 2
-                ? "polar"
-                : "diverse";
+        : "diverse";
     const lane = laneSeeds.find((item) => item.id === laneId) ?? laneSeeds[laneSeeds.length - 1];
     lane.clusterIds.push(cluster.cluster_id);
     lane.compoundCount += cluster.size;
@@ -1665,14 +1979,49 @@ function buildDesignLanes(clusters: DesignSpaceCluster[]) {
   return laneSeeds.filter((lane) => lane.clusterIds.length > 0);
 }
 
+function reactionDesignCount(designSpace: DesignSpace | null, matchers: string[]) {
+  if (!designSpace) return null;
+  return designSpace.points.filter((point) => {
+    const props = point.properties ?? {};
+    const haystack = `${props.design_strategy ?? ""} ${props.synthemol_reaction ?? ""} ${props.substitution_mode ?? ""}`.toLowerCase();
+    return matchers.some((matcher) => haystack.includes(matcher.toLowerCase()));
+  }).length;
+}
+
 function clusterStrategy(cluster: DesignSpaceCluster) {
   const point = cluster.representative;
   const props = point.properties ?? {};
   const logp = Number(props.logp);
   const tpsa = Number(props.tpsa);
   const mw = Number(props.mol_weight);
+  const strategy = String(props.design_strategy ?? "");
+  const mode = String(props.substitution_mode ?? "");
   const hasPredictions = Object.keys(point.model_predictions ?? {}).length > 0;
 
+  if (mode === "double-vector") {
+    return {
+      label: "Double-vector SAR probe",
+      rationale: "Two-site substitutions create larger SAR jumps and help escape local analog neighborhoods.",
+    };
+  }
+  if (strategy.includes("aryl_heteroaryl")) {
+    return {
+      label: "Heteroaryl scaffold-hop",
+      rationale: "Ring swaps and heteroatom placement test electronics, polarity, and IP space beyond simple substituent scans.",
+    };
+  }
+  if (strategy.includes("sp3")) {
+    return {
+      label: "sp3 escape lane",
+      rationale: "Saturated rings and shape changes add three-dimensionality instead of another flat aryl analog.",
+    };
+  }
+  if (strategy.includes("amide") || strategy.includes("sulfonyl")) {
+    return {
+      label: "Bioisostere vector",
+      rationale: "Amide, acid, and sulfonyl replacements probe polarity and H-bonding while keeping a synthetically readable vector.",
+    };
+  }
   if (hasPredictions && point.score >= 70) {
     return {
       label: "Model-prioritized SAR bet",
