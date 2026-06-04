@@ -3,9 +3,11 @@ from __future__ import annotations
 import math
 import random
 import csv
+import os
 import shlex
 import shutil
 import subprocess
+import sys
 from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
@@ -15,6 +17,14 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 
 from app.config import (
+    CYCLIZER_COMMAND,
+    CYCLIZER_EXTRA_ARGS,
+    CYCLIZER_GENERATION_DIR,
+    CYCLIZER_MAX_SOURCE_MOLECULES,
+    CYCLIZER_MODE,
+    CYCLIZER_PROJECT_DIR,
+    CYCLIZER_SCRIPTS,
+    CYCLIZER_TIMEOUT_SECONDS,
     SYNTHEMOL_BUILDING_BLOCKS_SCORE_COLUMNS,
     SYNTHEMOL_CHEMICAL_SPACES,
     SYNTHEMOL_COMMAND,
@@ -42,7 +52,7 @@ FINGERPRINT_GENERATOR = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSi
 RANDOM_SEED = 17
 MAX_TSNE_LANDMARKS = 1000
 REAL_TSNE_LIMIT = 500
-DESIGN_SPACE_METHOD_VERSION = "synthemol_v1"
+DESIGN_SPACE_METHOD_VERSION = "cyclizer_synthemol_v2"
 MAX_RESERVOIR_COUNT = 45000
 DESIGN_RESPONSE_POINT_LIMIT = 2500
 
@@ -265,8 +275,9 @@ def generate_design_space(
             "source_compound_count": len(molecules),
             "fragment_count": len(FRAGMENT_SMILES),
             "method": (
-                "Designs are generated with SyntheMol when a configured SyntheMol CLI and score model are available. "
-                "Otherwise the service uses a SyntheMol-style reaction-constrained fallback over medicinal chemistry "
+                "Designs are generated with the local Cyclizer project when CYCLIZER_PROJECT_DIR points at scripts "
+                "that return valid SDF products. If Cyclizer is unavailable, the service tries SyntheMol when a "
+                "configured SyntheMol CLI and score model are available. Otherwise it uses a reaction-constrained fallback over medicinal chemistry "
                 "building-block classes, deduplicates by canonical SMILES, embeds Morgan fingerprints, clusters the "
                 "projected space, then scores with any trained RF assay models."
             ),
@@ -331,22 +342,249 @@ def _generate_designs(
     upload_id: str,
     target_count: int,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    cyclizer_designs, cyclizer_metadata = _try_generate_with_cyclizer(molecules, upload_id, target_count)
+    if cyclizer_designs:
+        combined = list(cyclizer_designs)
+        if len(combined) < target_count:
+            combined = _merge_design_sets(combined, _enumerate_designs(molecules, target_count))
+        return _select_diverse_designs(combined, target_count), cyclizer_metadata
+
+    if CYCLIZER_MODE in {"required", "force", "true"}:
+        raise ValueError(cyclizer_metadata.get("cyclizer_status") or "Cyclizer generation was required but unavailable.")
+
     synthemol_designs, synthemol_metadata = _try_generate_with_synthemol(molecules, upload_id, target_count)
     if synthemol_designs:
         combined = list(synthemol_designs)
         if len(combined) < target_count:
             combined = _merge_design_sets(combined, _enumerate_designs(molecules, target_count))
-        return _select_diverse_designs(combined, target_count), synthemol_metadata
+        return _select_diverse_designs(combined, target_count), {**cyclizer_metadata, **synthemol_metadata}
 
     if SYNTHEMOL_MODE in {"required", "force", "true"}:
         raise ValueError(synthemol_metadata.get("synthemol_status") or "SyntheMol generation was required but unavailable.")
 
     fallback_designs = _enumerate_designs(molecules, target_count)
     return fallback_designs, {
+        **cyclizer_metadata,
         **synthemol_metadata,
-        "generation_engine": "synthemol-style-fallback",
+        "generation_engine": "reaction-constrained-fallback",
         "synthemol_status": synthemol_metadata.get("synthemol_status") or "SyntheMol CLI/model not configured; used reaction-constrained fallback.",
     }
+
+
+def _try_generate_with_cyclizer(
+    molecules: list[dict[str, Any]],
+    upload_id: str,
+    target_count: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if CYCLIZER_MODE in {"off", "disabled", "false"}:
+        return [], {"generation_engine": "cyclizer-disabled", "cyclizer_status": "Cyclizer is disabled by CYCLIZER_MODE."}
+
+    local_designs, local_metadata = _try_generate_with_local_cyclizer_project(molecules, upload_id, target_count)
+    if local_designs or CYCLIZER_MODE in {"project", "local"}:
+        return local_designs, local_metadata
+
+    command = shlex.split(CYCLIZER_COMMAND) or ["cyclizer"]
+    if not _command_exists(command[0]):
+        return [], {
+            "generation_engine": "cyclizer-unavailable",
+            "cyclizer_status": local_metadata.get("cyclizer_status") or f"Cyclizer command '{command[0]}' was not found.",
+        }
+
+    save_dir = CYCLIZER_GENERATION_DIR / _safe_path_name(upload_id) / f"target_{target_count}"
+    save_dir.mkdir(parents=True, exist_ok=True)
+    input_path = save_dir / "source_molecules.csv"
+    output_path = save_dir / "cyclizer_designs.csv"
+    _write_generator_input_csv(input_path, molecules)
+
+    args = _cyclizer_args(command, input_path, output_path, save_dir, target_count)
+    try:
+        completed = subprocess.run(
+            args,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=float(CYCLIZER_TIMEOUT_SECONDS),
+        )
+    except Exception as exc:
+        return [], {
+            "generation_engine": "cyclizer-error",
+            "cyclizer_status": f"Cyclizer did not run: {exc}",
+            "cyclizer_save_dir": str(save_dir),
+        }
+
+    if completed.returncode != 0:
+        return [], {
+            "generation_engine": "cyclizer-error",
+            "cyclizer_status": f"Cyclizer exited with code {completed.returncode}: {completed.stderr[-300:]}",
+            "cyclizer_save_dir": str(save_dir),
+        }
+
+    rows, detected_output_path = _load_generator_output(save_dir, output_path)
+    designs = _materialize_generator_designs(
+        rows=rows,
+        molecules=molecules,
+        target_count=target_count,
+        generation_engine="cyclizer-cli",
+        fallback_category="cyclizer_macrocycle",
+        substitution_mode="cyclizer-design",
+    )
+    return designs, {
+        "generation_engine": "cyclizer-cli",
+        "cyclizer_status": "Generated with Cyclizer CLI.",
+        "cyclizer_save_dir": str(save_dir),
+        "cyclizer_input_path": str(input_path),
+        "cyclizer_output_path": str(detected_output_path) if detected_output_path else "",
+        "cyclizer_row_count": len(rows),
+        "cyclizer_design_count": len(designs),
+    }
+
+
+def _try_generate_with_local_cyclizer_project(
+    molecules: list[dict[str, Any]],
+    upload_id: str,
+    target_count: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    project_dir = Path(CYCLIZER_PROJECT_DIR).expanduser()
+    if not project_dir.exists():
+        return [], {
+            "generation_engine": "cyclizer-project-unavailable",
+            "cyclizer_status": f"Cyclizer project directory '{project_dir}' was not found.",
+        }
+
+    scripts = [script for script in _split_config_values(CYCLIZER_SCRIPTS) if (project_dir / script).exists()]
+    if not scripts:
+        return [], {
+            "generation_engine": "cyclizer-project-unconfigured",
+            "cyclizer_status": f"No configured Cyclizer scripts were found in '{project_dir}'.",
+            "cyclizer_project_dir": str(project_dir),
+        }
+
+    save_dir = CYCLIZER_GENERATION_DIR / _safe_path_name(upload_id) / f"target_{target_count}"
+    save_dir.mkdir(parents=True, exist_ok=True)
+    source_records = _valid_source_records(molecules)[: max(1, int(CYCLIZER_MAX_SOURCE_MOLECULES))]
+    tested = _canonical_smiles_set(molecules)
+    seen = set(tested)
+    designs: list[dict[str, Any]] = []
+    script_runs = 0
+    failures: list[str] = []
+    output_paths: list[str] = []
+    reservoir_target = max(target_count * 2, target_count + 250)
+
+    for source_index, source in enumerate(source_records, start=1):
+        source_record = source["record"]
+        source_smiles = str(source_record.get("smiles") or "").strip()
+        if not source_smiles:
+            continue
+        for script in scripts:
+            output_path = save_dir / f"source_{source_index:03d}_{Path(script).stem}.sdf"
+            args = _local_cyclizer_script_args(script, source_smiles, output_path)
+            completed = _run_local_cyclizer_script(project_dir, args)
+            script_runs += 1
+            if completed.returncode != 0:
+                failures.append(f"{script}: {completed.stderr[-180:] or completed.stdout[-180:]}")
+                continue
+            output_paths.append(str(output_path))
+            _append_sdf_designs(
+                output_path=output_path,
+                source_record=source_record,
+                source_mol=source["mol"],
+                seen=seen,
+                designs=designs,
+                script_name=script,
+                reservoir_target=reservoir_target,
+            )
+            if len(designs) >= reservoir_target:
+                break
+        if len(designs) >= reservoir_target:
+            break
+
+    selected = _select_diverse_designs(designs, target_count)
+    status = (
+        f"Generated {len(selected)} designs with local Cyclizer project."
+        if selected
+        else "Local Cyclizer project ran but did not return valid new designs."
+    )
+    return selected, {
+        "generation_engine": "cyclizer-local-project" if selected else "cyclizer-project-empty",
+        "cyclizer_status": status,
+        "cyclizer_project_dir": str(project_dir),
+        "cyclizer_save_dir": str(save_dir),
+        "cyclizer_scripts": scripts,
+        "cyclizer_script_runs": script_runs,
+        "cyclizer_output_paths": output_paths[:20],
+        "cyclizer_failure_count": len(failures),
+        "cyclizer_failures": failures[:5],
+        "cyclizer_design_count": len(selected),
+        "cyclizer_reservoir_count": len(designs),
+    }
+
+
+def _local_cyclizer_script_args(script: str, source_smiles: str, output_path: Path) -> list[str]:
+    args = [sys.executable, str(Path(script)), source_smiles, "-o", str(output_path)]
+    if script == "fragment_replace.py":
+        args.extend(["--max-replacements-per-fragment", "12"])
+    elif script == "rotatable_fragment_swap.py":
+        args.extend(["--max-replacements-per-side", "12"])
+    elif script == "rotatable_middle_replace.py":
+        args.extend(["--max-replacements-per-cut", "12"])
+    elif script == "decorator.py":
+        args.extend(["--max-products-per-site", "8"])
+    return args
+
+
+def _run_local_cyclizer_script(project_dir: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run(
+        args,
+        cwd=str(project_dir),
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=float(CYCLIZER_TIMEOUT_SECONDS),
+    )
+
+
+def _append_sdf_designs(
+    output_path: Path,
+    source_record: dict[str, Any],
+    source_mol: Chem.Mol,
+    seen: set[str],
+    designs: list[dict[str, Any]],
+    script_name: str,
+    reservoir_target: int,
+) -> None:
+    if not output_path.exists():
+        return
+    supplier = Chem.SDMolSupplier(str(output_path), removeHs=False)
+    for mol in supplier:
+        if mol is None:
+            continue
+        canonical = Chem.MolToSmiles(mol, canonical=True)
+        if canonical in seen:
+            continue
+        seen.add(canonical)
+        descriptors = calculate_descriptors(mol)
+        if not _passes_design_filters(descriptors):
+            continue
+        designs.append(
+            {
+                "smiles": canonical,
+                "mol": mol,
+                "descriptors": descriptors,
+                "source_molecule_id": int(source_record["id"]),
+                "source_molecule_name": source_record.get("name"),
+                "fragment_category": _cyclizer_sdf_category(mol, script_name),
+                "substitution_mode": "cyclizer-local",
+                "source_similarity": round(_fingerprint_similarity(mol, source_mol), 3),
+                "generation_engine": "cyclizer-local-project",
+                "synthemol_reaction": _cyclizer_sdf_category(mol, script_name),
+                "synthemol_building_blocks": _cyclizer_sdf_building_blocks(mol),
+                "synthemol_score": None,
+            }
+        )
+        if len(designs) >= reservoir_target:
+            return
 
 
 def _try_generate_with_synthemol(
@@ -441,7 +679,14 @@ def _try_generate_with_synthemol(
         }
 
     rows, output_path = _load_synthemol_output(save_dir)
-    designs = _materialize_synthemol_designs(rows, molecules, target_count)
+    designs = _materialize_generator_designs(
+        rows=rows,
+        molecules=molecules,
+        target_count=target_count,
+        generation_engine="synthemol-cli",
+        fallback_category="synthemol_reaction",
+        substitution_mode="synthemol-reaction",
+    )
     return designs, {
         "generation_engine": "synthemol-cli",
         "synthemol_status": "Generated with SyntheMol CLI.",
@@ -494,6 +739,60 @@ def _enumerate_designs(molecules: list[dict[str, Any]], target_count: int) -> li
 
     _append_double_substitution_reservoir(prepared, seen, reservoir, reservoir_target)
     return _select_diverse_designs(reservoir, target_count)
+
+
+def _cyclizer_args(
+    command: list[str],
+    input_path: Path,
+    output_path: Path,
+    save_dir: Path,
+    target_count: int,
+) -> list[str]:
+    replacements = {
+        "input": str(input_path),
+        "output": str(output_path),
+        "save_dir": str(save_dir),
+        "target_count": str(target_count),
+    }
+    joined = " ".join(command)
+    extra_args = _split_template_args(CYCLIZER_EXTRA_ARGS, replacements)
+    if any(f"{{{key}}}" in joined for key in replacements):
+        return [part.format(**replacements) for part in command] + extra_args
+    return [
+        *command,
+        "--input",
+        str(input_path),
+        "--output",
+        str(output_path),
+        "--output-dir",
+        str(save_dir),
+        "--target-count",
+        str(target_count),
+        *extra_args,
+    ]
+
+
+def _split_template_args(value: str, replacements: dict[str, str]) -> list[str]:
+    if not value:
+        return []
+    return [part.format(**replacements) for part in shlex.split(value)]
+
+
+def _write_generator_input_csv(path: Path, molecules: list[dict[str, Any]]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["id", "name", "smiles"])
+        writer.writeheader()
+        for molecule in molecules:
+            smiles = str(molecule.get("smiles") or "").strip()
+            if not smiles:
+                continue
+            writer.writerow(
+                {
+                    "id": molecule.get("id"),
+                    "name": molecule.get("name") or molecule.get("compound_id") or molecule.get("id"),
+                    "smiles": smiles,
+                }
+            )
 
 
 def _interleave_single_tasks(tasks: list[tuple[str, dict[str, Any], int, str]]) -> list[tuple[str, dict[str, Any], int, str]]:
@@ -569,7 +868,7 @@ def _append_design(
     source_mol: Chem.Mol,
     fragment_category: str,
     substitution_mode: str,
-    generation_engine: str = "synthemol-style-fallback",
+    generation_engine: str = "reaction-constrained-fallback",
     synthemol_reaction: str | None = None,
     synthemol_building_blocks: str | None = None,
     synthemol_score: float | None = None,
@@ -602,19 +901,35 @@ def _append_design(
     )
 
 
-def _materialize_synthemol_designs(
+def _materialize_generator_designs(
     rows: list[dict[str, str]],
     molecules: list[dict[str, Any]],
     target_count: int,
+    generation_engine: str,
+    fallback_category: str,
+    substitution_mode: str,
 ) -> list[dict[str, Any]]:
     source_records = _valid_source_records(molecules)
     tested = _canonical_smiles_set(molecules)
     seen = set(tested)
     designs: list[dict[str, Any]] = []
 
-    sorted_rows = sorted(rows, key=_synthemol_row_score, reverse=True)
+    sorted_rows = sorted(rows, key=_generator_row_score, reverse=True)
     for row in sorted_rows:
-        smiles = _row_value(row, ("smiles", "SMILES", "molecule", "Molecule"))
+        smiles = _row_value(
+            row,
+            (
+                "smiles",
+                "SMILES",
+                "molecule",
+                "Molecule",
+                "product_smiles",
+                "Product SMILES",
+                "generated_smiles",
+                "cyclized_smiles",
+                "macrocycle_smiles",
+            ),
+        )
         if not smiles:
             continue
         mol = Chem.MolFromSmiles(smiles)
@@ -628,6 +943,7 @@ def _materialize_synthemol_designs(
         if not _passes_design_filters(descriptors):
             continue
         source_record, source_similarity = _nearest_source_record(mol, source_records)
+        reaction_name = _row_value(row, ("reaction", "Reaction", "reaction_name", "reaction_type", "linker", "cyclization"))
         designs.append(
             {
                 "smiles": canonical,
@@ -635,19 +951,55 @@ def _materialize_synthemol_designs(
                 "descriptors": descriptors,
                 "source_molecule_id": int(source_record["id"]) if source_record else 0,
                 "source_molecule_name": source_record.get("name") if source_record else None,
-                "fragment_category": _row_value(row, ("reaction", "Reaction", "reaction_name", "reaction_type")) or "synthemol_reaction",
-                "substitution_mode": "synthemol-reaction",
+                "fragment_category": reaction_name or fallback_category,
+                "substitution_mode": substitution_mode,
                 "source_similarity": round(source_similarity, 3),
-                "generation_engine": "synthemol-cli",
-                "synthemol_reaction": _row_value(row, ("reaction", "Reaction", "reaction_name", "reaction_type")),
+                "generation_engine": generation_engine,
+                "synthemol_reaction": reaction_name,
                 "synthemol_building_blocks": _row_building_blocks(row),
-                "synthemol_score": _synthemol_row_score(row),
+                "synthemol_score": _generator_row_score(row),
             }
         )
         if len(designs) >= max(target_count * 2, target_count + 250):
             break
 
     return _select_diverse_designs(designs, target_count)
+
+
+def _load_generator_output(save_dir: Path, preferred_output_path: Path | None = None) -> tuple[list[dict[str, str]], Path | None]:
+    preferred = [preferred_output_path] if preferred_output_path else []
+    preferred.extend(
+        [
+            save_dir / "designs.csv",
+            save_dir / "molecules.csv",
+            save_dir / "products.csv",
+            save_dir / "generated.csv",
+            save_dir / "macrocycles.csv",
+        ]
+    )
+    candidates = [path for path in preferred if path and path.exists()]
+    if not candidates:
+        candidates = sorted(save_dir.glob("*.csv"), key=lambda path: path.stat().st_mtime, reverse=True)
+    for path in candidates:
+        rows = _read_csv_rows(path)
+        if rows and any(
+            _row_value(
+                row,
+                (
+                    "smiles",
+                    "SMILES",
+                    "molecule",
+                    "Molecule",
+                    "product_smiles",
+                    "generated_smiles",
+                    "cyclized_smiles",
+                    "macrocycle_smiles",
+                ),
+            )
+            for row in rows[:20]
+        ):
+            return rows, path
+    return [], candidates[0] if candidates else None
 
 
 def _load_synthemol_output(save_dir: Path) -> tuple[list[dict[str, str]], Path | None]:
@@ -737,8 +1089,36 @@ def _row_building_blocks(row: dict[str, str]) -> str:
     return " + ".join(dict.fromkeys(parts))
 
 
-def _synthemol_row_score(row: dict[str, str]) -> float:
-    for key in ("score", "Score", "activity", "prediction", "predicted_activity"):
+def _cyclizer_sdf_category(mol: Chem.Mol, script_name: str) -> str:
+    script_label = Path(script_name).stem.replace("_", " ")
+    for prop_name in (
+        "rule",
+        "bioisostere_pair",
+        "functional_group",
+        "replacement_name",
+        "replacement",
+    ):
+        if mol.HasProp(prop_name):
+            return f"{script_label}: {mol.GetProp(prop_name)}"
+    return script_label
+
+
+def _cyclizer_sdf_building_blocks(mol: Chem.Mol) -> str:
+    parts = []
+    for prop_name in (
+        "source_fragment",
+        "target_fragment",
+        "replacement_fragment",
+        "functional_group_smiles",
+        "source_middle_fragment",
+    ):
+        if mol.HasProp(prop_name):
+            parts.append(f"{prop_name}={mol.GetProp(prop_name)}")
+    return " + ".join(parts)
+
+
+def _generator_row_score(row: dict[str, str]) -> float:
+    for key in ("score", "Score", "activity", "prediction", "predicted_activity", "cyclizer_score", "rank_score", "confidence"):
         value = row.get(key)
         if value is None:
             continue

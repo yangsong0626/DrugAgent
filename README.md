@@ -10,7 +10,7 @@ The Dashboard also includes an investment readiness evidence pack. It scores val
 
 It also includes a customer pilot package generator. Instead of pitching a generic AI drug-discovery platform, the Dashboard now recommends buyer-specific pilot wedges for biotech, large pharma, and CRO/medchem consultants.
 
-The Design tab includes a human molecule sketcher loop powered by Ketcher. Chemists can load an agent proposal, directly edit atoms/bonds in a ChemDraw-like editor, evaluate RDKit descriptors/alerts/property proxies/synthetic feasibility, and save the human design as project feedback so later recommendations learn from chemist-authored structures. The design-space workflow uses SyntheMol when configured, saves generated analog libraries and RF model predictions to disk, so chemists can reload a ~10k candidate set without regenerating it.
+The Design tab includes a human molecule sketcher loop powered by Ketcher. Chemists can load an agent proposal, directly edit atoms/bonds in a ChemDraw-like editor, evaluate RDKit descriptors/alerts/property proxies/synthetic feasibility, and save the human design as project feedback so later recommendations learn from chemist-authored structures. The design-space workflow uses Cyclizer or SyntheMol when configured, saves generated analog libraries and RF model predictions to disk, so chemists can reload a ~10k candidate set without regenerating it.
 
 The Design tab is optimized for weekly make/test decisions:
 
@@ -95,7 +95,7 @@ Try `sample_data/sar_example_compounds.csv` for a quick SAR-specific check.
 
 ## Design Space
 
-After uploading compounds, the Design tab can generate about 10k analog candidates with SyntheMol when a SyntheMol CLI and score model are configured. If SyntheMol is not configured, the backend uses a SyntheMol-style reaction-constrained fallback over medicinal chemistry building-block classes so the workflow remains usable. The generated library is clustered, projected into a t-SNE design map, and represented by one structure per cluster. If potency or ADMET assay columns are detected, the backend trains random forest regressors on the uploaded SAR table, saves checkpoints under `backend/data/model_checkpoints/`, and attaches predictions to the generated designs. The full design library is saved under `backend/data/design_artifacts/` and reused unless the request asks for a refresh.
+After uploading compounds, the Design tab can generate about 10k analog candidates with the local Cyclizer project when `CYCLIZER_PROJECT_DIR` points at that repo. If Cyclizer is unavailable, the backend tries SyntheMol when a SyntheMol CLI and score model are configured. If neither generator is configured, the backend uses a reaction-constrained fallback over medicinal chemistry building-block classes so the workflow remains usable. The generated library is clustered, projected into a t-SNE design map, and represented by one structure per cluster. If potency or ADMET assay columns are detected, the backend trains random forest regressors on the uploaded SAR table, saves checkpoints under `backend/data/model_checkpoints/`, and attaches predictions to the generated designs. The full design library is saved under `backend/data/design_artifacts/` and reused unless the request asks for a refresh.
 
 Design-space results are presented as medicinal chemistry lanes rather than a raw molecule dump. Each lane exposes representative structures, descriptor movement, RF prediction confidence, makeability labels, and strategy rationale so chemists can decide which clusters deserve synthesis attention.
 
@@ -105,7 +105,32 @@ curl -X POST http://localhost:8000/api/design/space \
   -d '{"upload_id":"UPLOAD_ID","target_count":10000}'
 ```
 
-Optional SyntheMol configuration:
+Generator configuration:
+
+Cyclizer:
+
+```bash
+export CYCLIZER_PROJECT_DIR="$HOME/Documents/cyclizer"
+export CYCLIZER_SCRIPTS="cyclize.py bioisosteres.py fragment_replace.py rotatable_fragment_swap.py rotatable_middle_replace.py decorator.py"
+export CYCLIZER_MAX_SOURCE_MOLECULES=24
+export CYCLIZER_TIMEOUT_SECONDS=180
+```
+
+The local-project adapter runs each configured Cyclizer script against uploaded source SMILES and reads the generated SDF products back into DrugAgent. Cyclizer runs are stored under `backend/data/cyclizer_generations/`. Set `CYCLIZER_MODE=required` if you want `/api/design/space` to fail instead of falling back when Cyclizer is not available.
+
+For a separate Cyclizer CLI that accepts CSV input and CSV output, configure `CYCLIZER_COMMAND`. By default, the backend runs that CLI as:
+
+```bash
+cyclizer --input INPUT_CSV --output OUTPUT_CSV --output-dir RUN_DIR --target-count TARGET_COUNT
+```
+
+If your Cyclizer build uses a different interface, put placeholders directly in `CYCLIZER_COMMAND`, for example:
+
+```bash
+export CYCLIZER_COMMAND="cyclizer run --sources {input} --out {output} --n {target_count}"
+```
+
+SyntheMol:
 
 ```bash
 pip install synthemol
