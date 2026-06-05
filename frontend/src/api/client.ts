@@ -18,6 +18,7 @@ import type {
   PortfolioInsights,
   ProjectRecord,
   ReportPlaceholder,
+  RetrosynthesisRoute,
   SarSummary,
   SarWorkbench,
   UploadResponse,
@@ -164,6 +165,11 @@ export async function fetchMolecules(uploadId?: string): Promise<MoleculeRecord[
   return parseJson<MoleculeRecord[]>(response);
 }
 
+export async function fetchCurationReport(uploadId: string): Promise<Record<string, unknown>> {
+  const response = await fetchApi(`/api/uploads/${encodeURIComponent(uploadId)}/curation-report`);
+  return parseJson<Record<string, unknown>>(response);
+}
+
 export async function fetchProjectMolecules(projectId: string): Promise<MoleculeRecord[]> {
   const response = await fetchApi(`/api/projects/${encodeURIComponent(projectId)}/molecules`);
   return parseJson<MoleculeRecord[]>(response);
@@ -302,6 +308,9 @@ export async function generateNextRoundDesign(params: {
   count?: number;
   objectives?: Record<string, unknown>;
   constraints?: Record<string, unknown>;
+  refreshToken?: string;
+  routeDetail?: "preview" | "full";
+  excludeSmiles?: string[];
 }): Promise<NextRoundDesign> {
   const response = await fetchApi("/api/design/next-round", () => ({
     method: "POST",
@@ -314,9 +323,31 @@ export async function generateNextRoundDesign(params: {
       count: params.count ?? 24,
       objectives: params.objectives ?? {},
       constraints: params.constraints ?? {},
+      refresh_token: params.refreshToken ?? null,
+      route_detail: params.routeDetail ?? "full",
+      exclude_smiles: params.excludeSmiles ?? [],
     }),
   }));
   return parseJson<NextRoundDesign>(response);
+}
+
+export async function fetchRetrosynthesisRoute(params: {
+  smiles: string;
+  sourceSmiles?: string | null;
+  transformTitle?: string | null;
+  syntheticFeasibility?: Record<string, unknown>;
+}): Promise<RetrosynthesisRoute> {
+  const response = await fetchApi("/api/design/retrosynthesis-route", () => ({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      smiles: params.smiles,
+      source_smiles: params.sourceSmiles ?? null,
+      transform_title: params.transformTitle ?? null,
+      synthetic_feasibility: params.syntheticFeasibility ?? {},
+    }),
+  }));
+  return parseJson<RetrosynthesisRoute>(response);
 }
 
 export async function annotateHumanDesign(params: {

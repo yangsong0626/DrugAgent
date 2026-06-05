@@ -245,6 +245,68 @@ TRANSFORMS = (
         synthetic_note="Exploratory positional scan; use if the aryl vector has tractable functionalization chemistry.",
         max_products=6,
     ),
+    AnalogTransform(
+        title="Add aryl fluorine scan",
+        reaction_smarts="[cH:1]>>[c:1]F",
+        property_goal="Electronics and potency vector scan",
+        rationale="Fluorine is a compact electronics probe that can reveal whether the vector is solvent exposed or potency-bearing.",
+        priority="medium",
+        synthetic_note="Exploratory aryl C-H/halogenation idea; prioritize if a halogenated precursor is available.",
+        max_products=5,
+    ),
+    AnalogTransform(
+        title="Add aryl methyl scan",
+        reaction_smarts="[cH:1]>>[c:1]C",
+        property_goal="Hydrophobic occupancy and potency vector scan",
+        rationale="A methyl walk can test whether a shallow hydrophobic vector improves potency without committing to bulky analogs.",
+        priority="medium",
+        synthetic_note="Exploratory SAR probe; avoid if LogP or clearance pressure is already high.",
+        max_products=4,
+    ),
+    AnalogTransform(
+        title="Add aryl methoxy scan",
+        reaction_smarts="[cH:1]>>[c:1]OC",
+        property_goal="Donor-free polarity and electronics scan",
+        rationale="Methoxy adds a compact acceptor-bearing vector and changes electronics while keeping synthesis familiar.",
+        priority="medium",
+        synthetic_note="Exploratory vector scan; consider phenol or cyanomethoxy follow-up if tolerated.",
+        max_products=4,
+    ),
+    AnalogTransform(
+        title="Add aryl cyclopropyl scan",
+        reaction_smarts="[cH:1]>>[c:1]C1CC1",
+        property_goal="sp3 shape and potency vector scan",
+        rationale="Cyclopropyl adds compact three-dimensional occupancy that can expose shape-sensitive SAR.",
+        priority="low",
+        synthetic_note="Exploratory sp3 probe; route review needed if direct cross-coupling precursor is not obvious.",
+        max_products=3,
+    ),
+    AnalogTransform(
+        title="Add aryl trifluoromethyl scan",
+        reaction_smarts="[cH:1]>>[c:1]C(F)(F)F",
+        property_goal="Electronics, metabolic stability, and potency vector scan",
+        rationale="CF3 is a deliberate electronics and lipophilic occupancy probe for high-risk/high-information SAR.",
+        priority="low",
+        synthetic_note="Exploratory electronic scan; deprioritize if lipophilicity or hERG pressure is already high.",
+        max_products=3,
+    ),
+)
+
+COMBO_FIRST_TRANSFORMS = (
+    "Add aryl fluorine scan",
+    "Add aryl nitrile scan",
+    "Add aryl methyl scan",
+    "Ethoxy to methoxy",
+    "Isopropoxy to methoxy",
+    "Aryl methyl to fluoro",
+)
+
+COMBO_SECOND_TRANSFORMS = (
+    "Add aryl hydroxyl scan",
+    "Add aryl nitrile scan",
+    "Add aryl fluorine scan",
+    "Add aryl methyl scan",
+    "Methoxy to cyanomethoxy",
 )
 
 
@@ -341,7 +403,98 @@ def _generated_analogs(molecule: Dict[str, Any], tested_smiles: set[str]) -> Lis
             )
             accepted_for_transform += 1
 
+    proposals.extend(_generated_combo_analogs(mol, current_descriptors, seen))
     return proposals
+
+
+def _generated_combo_analogs(
+    mol: Chem.Mol,
+    current_descriptors: Dict[str, Optional[float]],
+    seen: set[str],
+    max_combos: int = 18,
+) -> List[Dict[str, Any]]:
+    transform_by_title = {transform.title: transform for transform in TRANSFORMS}
+    proposals: List[Dict[str, Any]] = []
+
+    for first_title in COMBO_FIRST_TRANSFORMS:
+        first_transform = transform_by_title.get(first_title)
+        if first_transform is None:
+            continue
+        first_products = _run_transform_products(mol, first_transform, limit=2)
+        for first_product in first_products:
+            for second_title in COMBO_SECOND_TRANSFORMS:
+                second_transform = transform_by_title.get(second_title)
+                if second_transform is None or second_transform.title == first_transform.title:
+                    continue
+                for product in _run_transform_products(first_product, second_transform, limit=1):
+                    smiles = Chem.MolToSmiles(product, canonical=True)
+                    if smiles in seen:
+                        continue
+                    descriptors = calculate_descriptors(product)
+                    deltas = _descriptor_deltas(current_descriptors, descriptors)
+                    property_goal = _combo_property_goal(first_transform, second_transform)
+                    if not _has_property_gain(deltas, property_goal):
+                        continue
+                    seen.add(smiles)
+                    proposals.append(
+                        {
+                            "title": f"Two-site: {_short_transform_title(first_transform.title)} + {_short_transform_title(second_transform.title)}",
+                            "analog_smiles": smiles,
+                            "source": "generated",
+                            "property_goal": property_goal,
+                            "rationale": (
+                                f"Combines {first_transform.rationale.lower()} "
+                                f"with {second_transform.rationale.lower()} The point is not a tiny analog; it is a higher-information "
+                                "two-vector SAR probe that still comes from familiar transformations."
+                            ),
+                            "priority": "medium",
+                            "synthetic_note": (
+                                "Two-site design for diversity. Make the easier single-site parent first if route risk is unclear."
+                            ),
+                            "predicted_descriptors": descriptors,
+                            "descriptor_deltas": deltas,
+                            "reference_molecule_id": None,
+                            "reference_molecule_name": None,
+                        }
+                    )
+                    if len(proposals) >= max_combos:
+                        return proposals
+    return proposals
+
+
+def _run_transform_products(mol: Chem.Mol, transform: AnalogTransform, limit: int) -> List[Chem.Mol]:
+    reaction = AllChem.ReactionFromSmarts(transform.reaction_smarts)
+    products: List[Chem.Mol] = []
+    seen: set[str] = set()
+    for product_set in reaction.RunReactants((mol,)):
+        if len(products) >= limit:
+            break
+        product = product_set[0]
+        try:
+            Chem.SanitizeMol(product)
+        except Exception:
+            continue
+        smiles = Chem.MolToSmiles(product, canonical=True)
+        if smiles in seen:
+            continue
+        seen.add(smiles)
+        products.append(product)
+    return products
+
+
+def _combo_property_goal(first: AnalogTransform, second: AnalogTransform) -> str:
+    if "polarity" in f"{first.property_goal} {second.property_goal}".lower():
+        return "Two-vector potency and polarity exploration"
+    return "Two-vector potency and shape exploration"
+
+
+def _short_transform_title(title: str) -> str:
+    return (
+        title.replace("Add aryl ", "")
+        .replace(" scan", "")
+        .replace("Aryl ", "")
+        .replace(" to ", "->")
+    )
 
 
 def _summary_ideas(
@@ -447,6 +600,13 @@ def _has_property_gain(deltas: Dict[str, Optional[float]], property_goal: str) -
         return True
     if "metabolic" in normalized and (deltas.get("mol_weight") or 0) < 5:
         return True
+    if any(keyword in normalized for keyword in ("potency", "vector", "electronics", "shape", "occupancy", "scan", "exploration")):
+        return (
+            (deltas.get("mol_weight") or 0) <= 95
+            and (deltas.get("logp") or 0) <= 1.35
+            and (deltas.get("rotatable_bonds") or 0) <= 3
+            and (deltas.get("hbd") or 0) <= 1
+        )
     return any((deltas.get(key) or 0) < 0 for key in ("mol_weight", "logp", "rotatable_bonds"))
 
 

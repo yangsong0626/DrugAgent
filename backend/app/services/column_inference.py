@@ -18,6 +18,7 @@ ADMET_PATTERNS = (
     (re.compile(r"(fub|ppb|protein.*binding)", re.IGNORECASE), None, None, "binding"),
     (re.compile(r"(logd|logp|tpsa|psa|mw|molecular.*weight)", re.IGNORECASE), None, None, "property"),
 )
+ADMET_LIABILITY_RE = re.compile(r"(herg|cyp|tox|ames|micronucleus)", re.IGNORECASE)
 
 UNIT_PATTERNS = (
     (re.compile(r"\b(nm|nanomolar)\b", re.IGNORECASE), "nM"),
@@ -77,6 +78,8 @@ def _property_columns(molecules: list[dict[str, Any]]) -> dict[str, list[Any]]:
 
 def _infer_potency_column(column: str, numeric_fraction: float, numeric_values: list[float]) -> dict[str, Any] | None:
     normalized = _normalize_column(column)
+    if ADMET_LIABILITY_RE.search(normalized):
+        return None
     for pattern, direction, default_unit, assay_kind in POTENCY_PATTERNS:
         if not pattern.search(normalized):
             continue
@@ -108,7 +111,7 @@ def _infer_admet_column(column: str, numeric_fraction: float, numeric_values: li
             "role": "admet" if category not in {"property"} else "property",
             "assay_type": category,
             "unit": _infer_unit(column) or unit,
-            "direction": direction,
+            "direction": _admet_direction(normalized, direction),
             "confidence": round(max(0.0, min(confidence, 0.95)), 2),
             "numeric_fraction": round(numeric_fraction, 2),
             "median_value": round(median(numeric_values), 3) if numeric_values else None,
@@ -133,6 +136,12 @@ def _assay_type_from_name(column: str) -> str:
     if any(token in column for token in ("biochem", "enzyme", "ic50", "ki", "kd")):
         return "biochemical_potency"
     return "potency"
+
+
+def _admet_direction(column: str, default: str | None) -> str | None:
+    if re.search(r"(herg|cyp)", column) and re.search(r"(ic50|ki|ec50|ac50)", column):
+        return "higher_is_better"
+    return default
 
 
 def _parse_number(value: Any) -> float | None:

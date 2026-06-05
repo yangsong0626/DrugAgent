@@ -165,6 +165,43 @@ def propose_retrosynthesis_route(
     }
 
 
+def preview_retrosynthesis_route(
+    smiles: str,
+    source_smiles: str | None = None,
+    transform_title: str | None = None,
+    synthetic_feasibility: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    product_smiles = _canonical(smiles) or smiles
+    source = _canonical(source_smiles) if source_smiles else None
+    transform = transform_title or "Conservative analog transform"
+    feasibility = synthetic_feasibility or {}
+    template = _route_template(transform)
+    starting_materials = _starting_materials(source, template)
+    step = {
+        "order": 1,
+        "title": template["step_title"],
+        "operation": template["operation"],
+        "disconnection": template["disconnection"],
+        "starting_materials": starting_materials,
+        "reagent_smiles": [],
+        "product_smiles": product_smiles,
+        "conditions": template["conditions"],
+        "rationale": template["rationale"],
+    }
+    return {
+        "summary": f"Fast route preview for {transform}. Open the route view to run the full RDKit/ASKCOS analysis.",
+        "route_type": "fast route preview",
+        "confidence": _confidence(feasibility),
+        "starting_materials": starting_materials,
+        "target_smiles": product_smiles,
+        "path_nodes": _path_nodes(source, product_smiles, [step], template),
+        "steps": [step],
+        "route_risks": _route_risks(template, feasibility),
+        "chemist_note": _chemist_note(transform, feasibility, source, used_rdkit=False),
+        "metadata": {"engine": "fast_route_preview"},
+    }
+
+
 def _route_template(transform_title: str) -> dict[str, Any]:
     title = transform_title.lower()
     if "to phenol" in title or "hydroxyl" in title or "hydroxy" in title:

@@ -51,6 +51,7 @@ export interface UploadResponse {
   filename: string;
   imported_count: number;
   skipped_count: number;
+  curation_report: Record<string, unknown>;
   molecules: MoleculeRecord[];
 }
 
@@ -474,6 +475,10 @@ export interface NextRoundRecommendation {
   source_molecule_id: number;
   source_molecule_name: string | null;
   source_smiles: string;
+  source_similarity?: number | null;
+  novelty_score?: number | null;
+  diversity_group?: string | null;
+  design_hypothesis?: string | null;
   transform_title: string | null;
   property_goal: string | null;
   rationale: string;

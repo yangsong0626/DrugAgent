@@ -16,6 +16,7 @@ import {
   Network,
   ShieldCheck,
   ShoppingCart,
+  Sparkles,
   Table2,
   Target,
   Trophy,
@@ -30,7 +31,7 @@ interface DashboardPageProps {
   projectId?: string;
   projectName?: string;
   molecules: MoleculeRecord[];
-  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "report") => void;
+  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "enumerate" | "report") => void;
 }
 
 export function DashboardPage({ uploadId, projectId, projectName, molecules, onNavigate }: DashboardPageProps) {
@@ -113,7 +114,8 @@ export function DashboardPage({ uploadId, projectId, projectName, molecules, onN
           <WorkflowAction icon={<Database size={18} />} title="Ingest and normalize compounds" detail="CSV, SDF, patent PDFs, commercial catalogs" enabled onClick={() => onNavigate("upload")} />
           <WorkflowAction icon={<FlaskConical size={18} />} title="Review compound table" detail="Structures, descriptors, clusters, exports" enabled={Boolean(uploadId)} onClick={() => onNavigate("molecules")} />
           <WorkflowAction icon={<Table2 size={18} />} title="Analyze SAR" detail="Endpoint inference, R-group tables, matched evidence" enabled={Boolean(uploadId || projectId)} onClick={() => onNavigate("sar")} />
-          <WorkflowAction icon={<Network size={18} />} title="Design next round" detail="MPO, predictions, route, Enamine REAL analogs" enabled={Boolean(uploadId || projectId)} onClick={() => onNavigate("design")} />
+          <WorkflowAction icon={<Sparkles size={18} />} title="Generate ideas" detail="Next-round hypotheses, route, chemist feedback" enabled={Boolean(uploadId || projectId)} onClick={() => onNavigate("design")} />
+          <WorkflowAction icon={<Network size={18} />} title="Enumerate library" detail="SyntheMol reactions, building-block space, 10k map" enabled={Boolean(uploadId)} onClick={() => onNavigate("enumerate")} />
           <WorkflowAction icon={<FileText size={18} />} title="Generate project report" detail="Briefing, design proposal, decision context" enabled={Boolean(uploadId || projectId)} onClick={() => onNavigate("report")} />
         </div>
 
@@ -156,7 +158,7 @@ function CustomerPilotPanel({
   onNavigate,
 }: {
   packagePlan: PilotPackageResponse | null;
-  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "report") => void;
+  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "enumerate" | "report") => void;
 }) {
   const [selectedId, setSelectedId] = useState("");
 
@@ -259,7 +261,7 @@ function InvestmentReadinessPanel({
   onNavigate,
 }: {
   readiness: InvestmentReadiness | null;
-  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "report") => void;
+  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "enumerate" | "report") => void;
 }) {
   if (!readiness) {
     return (
@@ -342,7 +344,7 @@ function ValidationBenchmarkPanel({
   onNavigate,
 }: {
   benchmark: ValidationBenchmark | null;
-  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "report") => void;
+  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "enumerate" | "report") => void;
 }) {
   if (!benchmark) {
     return (
@@ -357,7 +359,7 @@ function ValidationBenchmarkPanel({
   }
 
   const weakestProtocol = [...benchmark.protocols].sort((left, right) => left.score - right.score)[0];
-  const nextTab = weakestProtocol?.id === "make_buy_grounding" || weakestProtocol?.id === "human_preference_calibration" ? "design" : "sar";
+  const nextTab = weakestProtocol?.id === "make_buy_grounding" ? "enumerate" : weakestProtocol?.id === "human_preference_calibration" ? "design" : "sar";
   return (
     <div className="validation-benchmark-panel">
       <div className="validation-benchmark-header">
@@ -425,7 +427,7 @@ type SprintMilestone = {
   id: string;
   title: string;
   detail: string;
-  tab: "upload" | "molecules" | "sar" | "design" | "report";
+  tab: "upload" | "molecules" | "sar" | "design" | "enumerate" | "report";
   completed: boolean;
 };
 
@@ -453,7 +455,7 @@ function SprintPanel({
   onNavigate,
 }: {
   sprint: SprintState;
-  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "report") => void;
+  onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "enumerate" | "report") => void;
 }) {
   return (
     <div className="sprint-panel">
@@ -582,7 +584,7 @@ function buildSprint({
       id: "make-buy",
       title: "Open make/buy lanes",
       detail: enamineCatalog ? `${enamineCatalog.compound_count.toLocaleString()} REAL compounds` : "Attach REAL catalog",
-      tab: "design",
+      tab: "enumerate",
       completed: Boolean(enamineCatalog),
     },
     {

@@ -76,6 +76,7 @@ class UploadResponse(BaseModel):
     filename: str
     imported_count: int
     skipped_count: int
+    curation_report: Dict[str, Any] = Field(default_factory=dict)
     molecules: List[MoleculeRecord]
 
 
@@ -350,6 +351,9 @@ class NextRoundDesignRequest(BaseModel):
     admet_columns: List[str] = Field(default_factory=list)
     objectives: Dict[str, Any] = Field(default_factory=dict)
     constraints: Dict[str, Any] = Field(default_factory=dict)
+    refresh_token: Optional[str] = None
+    route_detail: str = "full"
+    exclude_smiles: List[str] = Field(default_factory=list)
     count: int = Field(default=24, ge=1, le=80)
 
 
@@ -401,6 +405,13 @@ class RetrosynthesisRoute(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
+class RetrosynthesisRouteRequest(BaseModel):
+    smiles: str
+    source_smiles: Optional[str] = None
+    transform_title: Optional[str] = None
+    synthetic_feasibility: Dict[str, Any] = Field(default_factory=dict)
+
+
 class PropertyPredictionPlugin(BaseModel):
     id: str
     name: str
@@ -433,6 +444,10 @@ class NextRoundRecommendation(BaseModel):
     source_molecule_id: int
     source_molecule_name: Optional[str] = None
     source_smiles: str
+    source_similarity: Optional[float] = None
+    novelty_score: Optional[float] = None
+    diversity_group: Optional[str] = None
+    design_hypothesis: Optional[str] = None
     transform_title: Optional[str] = None
     property_goal: Optional[str] = None
     rationale: str
