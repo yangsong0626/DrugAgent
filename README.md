@@ -1,185 +1,115 @@
-# Patent-to-SAR Agent
+# DrugAgent
 
-First MVP for uploading compound CSV/SDF data or patent PDFs with text-encoded SMILES, calculating RDKit descriptors, clustering by Morgan fingerprint similarity, reviewing structures in a React table, generating analog design proposals, exporting selected compounds, and building briefing reports.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/yangsong0626/DrugAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/yangsong0626/DrugAgent/actions/workflows/ci.yml)
+[![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B-3776AB.svg)](backend/requirements.txt)
+[![RDKit](https://img.shields.io/badge/RDKit-2D%20Cheminformatics-0F766E.svg)](backend/requirements.txt)
 
-The product direction is a medicinal chemistry design cockpit: upload SAR, detect potency and ADMET signals, generate a broad design space, collapse it into practical SAR lanes, let chemists edit molecules directly, and feed those human design decisions back into the next recommendation cycle.
+English | [中文文档](README_CN.md)
 
-Patent PDF extraction imports valid SMILES found in selectable PDF text, such as examples tables or `SMILES:` fields. When patents list IUPAC or chemical names instead, the backend can resolve those names to SMILES through PubChem PUG-REST before import. For image-based PDFs, the backend falls back to OCR when Tesseract is installed and can recognize text-encoded SMILES or IUPAC/name text from rendered page images. Pure chemical drawings still need structure-image extraction before import.
+DrugAgent is a local medicinal chemistry workspace that turns compound CSV files, SDF libraries, and patent PDFs into SAR analyses, analog design proposals, and briefing reports.
 
-The Dashboard also includes an investment readiness evidence pack. It scores validation evidence, product workflow, moat, business packaging, and execution risk from the active project, then lists likely investor objections and the next de-risking moves.
+![DrugAgent Dashboard with ChEMBL MC4R Demo](docs/screenshots/dashboard.png)
 
-It also includes a customer pilot package generator. Instead of pitching a generic AI drug-discovery platform, the Dashboard now recommends buyer-specific pilot wedges for biotech, large pharma, and CRO/medchem consultants.
+## What DrugAgent does
 
-The Design tab includes a human molecule sketcher loop powered by Ketcher. Chemists can load an agent proposal, directly edit atoms/bonds in a ChemDraw-like editor, evaluate RDKit descriptors/alerts/property proxies/synthetic feasibility, and save the human design as project feedback so later recommendations learn from chemist-authored structures. The design-space workflow saves generated analog libraries and RF model predictions to disk, so chemists can reload a ~10k candidate set without regenerating it.
+DrugAgent runs a FastAPI and RDKit backend alongside a React and Ketcher frontend.
 
-The Design tab is optimized for weekly make/test decisions:
+- **Ingest compounds from CSV, SDF, or patent PDFs.** The parser extracts SMILES from selectable text, resolves IUPAC names through PubChem PUG-REST when SMILES are absent, and falls back to Tesseract OCR for scanned pages.
+- **Compute descriptors and series clusters.** Every imported structure receives RDKit descriptors (`MW`, `LogP`, `HBD`, `HBA`, `TPSA`, `RotB`) and Morgan fingerprint clusters.
+- **Infer assay columns and analyze SAR.** The backend detects potency and ADMET columns, builds matched molecular pair evidence, and highlights high-leverage R-group shifts.
+- **Generate medicinal chemistry analogs.** The design engine runs 26 RDKit transforms, including aza-scans (N-walk), fluorine scans (F-walk), Magic Methyl walks, para-phenylene to BCP, piperidine to morpholine, gem-dimethyl to oxetane, and carboxylic acid to tetrazole bioisosteres.
+- **Edit molecules in Ketcher with human feedback.** Chemists load a proposal into Ketcher, edit atoms and bonds directly, inspect descriptor deltas and synthetic feasibility, and save feedback to project memory.
+- **Export briefings and compounds.** Export structured SAR briefings and design proposals as Markdown or Word (`.docx`), and export selected compounds as CSV or SDF.
+- **Load bundled demo projects in one click.** Try the workspace immediately with the 42-compound ChEMBL MC4R and CYP3A4 series or the 300-compound simulated SAR and ADMET benchmark.
 
-- SAR lanes summarize large design spaces into potency exploration, solubility rescue, clearance reduction, low-risk fast-follow, polar-vector, and diversity lanes.
-- Recommendation cards include a lab-meeting brief with hypothesis, make/review decision, property risk, and suggested falsification readout.
-- Feedback is structured with reasons such as synthetic pain, weak SAR rationale, permeability risk, liability motif, and strong SAR hypothesis.
-- Human sketches show descriptor deltas, route confidence, property risk, and a decision readout before saving the design back to project memory.
+## Architecture
 
-## Backend
-
-```bash
-cd backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload
+```mermaid
+flowchart LR
+    A["CSV / SDF / Patent PDF"] --> B["FastAPI + RDKit Intake"]
+    B --> C["SQLite Project Store"]
+    C --> D["SAR & Matched Pairs"]
+    C --> E["Analog & Design Space Engine"]
+    E --> F["Ketcher Human Sketch Loop"]
+    F --> C
+    D --> G["Markdown / DOCX Briefings"]
+    E --> G
 ```
 
-The API runs at `http://localhost:8000`.
+## Quick start
 
-Optional ASKCOS retrosynthesis configuration:
+### Option 1: Docker Compose
+
+Run the full backend and frontend stack in one command.
+
+```bash
+docker compose up --build
+```
+
+Open `http://localhost:5173` in your browser and click **Load ChEMBL MC4R Demo** on the Dashboard.
+
+### Option 2: Local development with Make
+
+Install backend and frontend dependencies once, then start both servers.
+
+```bash
+python3 -m venv backend/.venv
+source backend/.venv/bin/activate
+pip install -r backend/requirements.txt
+
+cd frontend && npm ci --legacy-peer-deps && cd ..
+make dev
+```
+
+The API listens on `http://localhost:8000` (health check at `GET /api/health`) and the UI listens on `http://localhost:5173`.
+
+## Bundled sample datasets
+
+| Dataset ID | File | Compounds | Contents |
+| :--- | :--- | ---: | :--- |
+| `chembl_mc4r` | `sample_data/chembl_mc4r_cyp3a4_sar_admet.csv` | 42 | ChEMBL MC4R potency and CYP3A4 ADMET series |
+| `decoy_300` | `sample_data/decoy_sar_admet_300.csv` | 300 | Simulated potency, CLint, solubility, Caco-2, hERG, CYP3A4, and Ames fields for testing only |
+| `sar_quick` | `sample_data/sar_example_compounds.csv` | 6 | Small matched-pair set for quick SAR checks |
+
+Simulated values in `decoy_sar_admet_300.csv` are synthetic test data, not experimental measurements.
+
+## Core API endpoints
+
+| Method | Path | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Service status, RDKit version, and available demo IDs |
+| `GET` | `/api/demo/datasets` | List bundled demo datasets |
+| `POST` | `/api/demo/load?dataset_id=chembl_mc4r` | Create a project and load a bundled dataset |
+| `POST` | `/api/uploads/csv-sdf` | Ingest a CSV, SDF, or patent PDF file |
+| `POST` | `/api/sar/summary` | Compute matched-pair SAR trends and scaffold groups |
+| `GET` | `/api/molecules/{id}/design-ideas` | Generate RDKit analog proposals and descriptor deltas |
+| `POST` | `/api/design/space` | Enumerate up to 10k analogs, cluster, and score with RF models |
+| `POST` | `/api/design/human` | Evaluate a chemist-edited Ketcher SMILES sketch |
+| `POST` | `/api/reports/briefing/export?format=docx` | Export a briefing report as Markdown or DOCX |
+
+## Optional ASKCOS retrosynthesis
+
+Set these environment variables before starting the backend to query an ASKCOS server before falling back to local RDKit routes.
 
 ```bash
 export ASKCOS_API_BASE_URL="https://your-askcos-host"
 export ASKCOS_TREE_SEARCH_ENDPOINT="/api/tree-search/mcts/call-sync-without-token"
 ```
 
-When ASKCOS is configured, retrosynthesis routes use that service first and fall back to the local RDKit template route when ASKCOS is unavailable.
+## Tests
 
-## Frontend
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-The app runs at `http://localhost:5173`.
-
-## CSV Format
-
-CSV uploads need a SMILES column. The parser recognizes common names such as `smiles`, `SMILES`, `canonical_smiles`, and `structure`. Optional compound name columns include `name`, `compound_id`, and `ID`.
-
-Try `sample_data/example_compounds.csv` for a quick end-to-end check, or `sample_data/decoy_sar_admet_300.csv` for a larger 300-compound simulated SAR/ADMET demo set.
-
-The decoy demo set includes potency (`target_ic50_nm`, `target_pic50`) plus common ADMET fields including clearance, microsomal half-life, solubility, Caco-2/PAMPA permeability, efflux ratio, hERG, CYP inhibition, plasma protein binding, LogD, BBB category, and Ames call. Values are simulated for product testing only and are not experimental measurements.
-
-## Patent PDF Extraction
-
-Upload a patent PDF through the same intake endpoint:
+Run the backend test suite and frontend production build to verify local changes.
 
 ```bash
-curl -X POST http://localhost:8000/api/uploads/csv-sdf \
-  -F "file=@patent.pdf"
+make test
+make build
 ```
 
-The parser extracts selectable text page-by-page, prioritizes labeled `SMILES:` entries, validates candidates with RDKit, de-duplicates canonical structures, and stores PDF page/snippet metadata on each imported compound.
+## Related projects
 
-If no selectable SMILES are found, the backend looks for labeled IUPAC or chemical names such as `IUPAC name:`, `Chemical name:`, `Compound name:`, or `Example 12: 2-acetoxybenzoic acid`, then resolves those names to SMILES using PubChem PUG-REST.
+- [medchem-design-skills](https://github.com/yangsong0626/medchem-design-skills): standalone RDKit skills for N-walk, F-walk, bioisosteres, cyclization, BRICS fragment hopping, ring morphing, and linker optimization.
 
-If no selectable text candidates are found, the backend attempts OCR on rendered PDF page images using Tesseract plus `pytesseract`/PyMuPDF. OCR can recover text-encoded SMILES or IUPAC/name text embedded in image scans, but it does not convert structure drawings into SMILES.
+## License
 
-## SAR Summary
-
-After uploading a CSV/SDF with a numeric potency column, generate structured SAR JSON:
-
-```bash
-curl -X POST http://localhost:8000/api/sar/summary \
-  -H "Content-Type: application/json" \
-  -d '{
-    "upload_id": "UPLOAD_ID",
-    "potency_column": "ic50_nm",
-    "potency_direction": "lower_is_better",
-    "admet_columns": ["clint_ul_min_mg"],
-    "min_fold_change": 3
-  }'
-```
-
-The response includes key SAR trends, risky modifications, promising positions, suggested next analogs, scaffold groups, and a matched-pair evidence table.
-
-Try `sample_data/sar_example_compounds.csv` for a quick SAR-specific check.
-
-## Design Space
-
-After uploading compounds, the Design tab can enumerate about 10k analog candidates from aromatic vectors in the uploaded structures, cluster the generated library, project it into a t-SNE design map, and show a representative structure for each cluster. If potency or ADMET assay columns are detected, the backend trains random forest regressors on the uploaded SAR table, saves checkpoints under `backend/data/model_checkpoints/`, and attaches predictions to the generated designs. The full design library is saved under `backend/data/design_artifacts/` and reused unless the request asks for a refresh.
-
-Design-space results are presented as medicinal chemistry lanes rather than a raw molecule dump. Each lane exposes representative structures, descriptor movement, RF prediction confidence, makeability labels, and strategy rationale so chemists can decide which clusters deserve synthesis attention.
-
-```bash
-curl -X POST http://localhost:8000/api/design/space \
-  -H "Content-Type: application/json" \
-  -d '{"upload_id":"UPLOAD_ID","target_count":10000}'
-```
-
-Annotate a human-authored sketch before saving it as feedback:
-
-```bash
-curl -X POST http://localhost:8000/api/design/human \
-  -H "Content-Type: application/json" \
-  -d '{
-    "smiles": "CC(=O)Oc1ccccc1C(=O)O",
-    "source_smiles": "CCOc1ccc2nc(S(N)(=O)=O)sc2c1",
-    "title": "Human sketch",
-    "property_goal": "Reduce lipophilicity",
-    "notes": "Chemist-authored design hypothesis."
-  }'
-```
-
-## Decoy SAR/ADMET Dataset
-
-Use the 300-compound decoy dataset when you need a richer demo than the tiny examples:
-
-```bash
-curl -X POST http://localhost:8000/api/uploads/csv-sdf \
-  -F "file=@sample_data/decoy_sar_admet_300.csv"
-```
-
-Recommended columns for testing:
-
-- Potency: `target_ic50_nm` or `target_pic50`
-- ADMET: `clint_ul_min_mg`, `solubility_uM_pH7_4`, `caco2_papp_10e6_cm_s`, `herg_ic50_uM`, `cyp3a4_ic50_uM`
-- Safety/category fields: `ames_call`, `bbb_category`
-
-## Briefing Report Export
-
-Generate a medicinal chemistry briefing report as JSON-backed Markdown:
-
-```bash
-curl -X POST http://localhost:8000/api/reports/briefing \
-  -H "Content-Type: application/json" \
-  -d '{
-    "upload_id": "UPLOAD_ID",
-    "project_name": "Patent SAR Briefing",
-    "potency_column": "ic50_nm",
-    "admet_columns": ["clint_ul_min_mg"],
-    "min_fold_change": 3
-  }'
-```
-
-Download report files:
-
-```bash
-curl -X POST "http://localhost:8000/api/reports/briefing/export?format=markdown" \
-  -H "Content-Type: application/json" \
-  -d '{"upload_id":"UPLOAD_ID","potency_column":"ic50_nm"}' \
-  -o medchem_briefing.md
-
-curl -X POST "http://localhost:8000/api/reports/briefing/export?format=docx" \
-  -H "Content-Type: application/json" \
-  -d '{"upload_id":"UPLOAD_ID","potency_column":"ic50_nm"}' \
-  -o medchem_briefing.docx
-```
-
-## Investment Readiness
-
-Score the active upload or project as a fundraising evidence pack:
-
-```bash
-curl "http://localhost:8000/api/insights/investment-readiness?upload_id=UPLOAD_ID"
-```
-
-For project-level memory, use `project_id` instead. The response includes an overall score, dimension scores, likely investor objections, evidence assets, and next actions.
-
-## Customer Pilot Package
-
-Generate buyer-specific wedges and pilot deliverables:
-
-```bash
-curl "http://localhost:8000/api/insights/pilot-package?upload_id=UPLOAD_ID"
-```
-
-The response recommends a wedge, then returns biotech, large-pharma, and CRO pilot packages with deliverables, success metrics, likely objections, counters, price tests, discovery questions, and red flags to avoid in customer calls.
+MIT. See [LICENSE](LICENSE).

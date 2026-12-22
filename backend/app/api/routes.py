@@ -9,7 +9,7 @@ from fastapi.responses import Response
 
 from app.chem.parsers import parse_upload_file
 from app.chem.rendering import smiles_to_svg
-from app.config import UPLOAD_DIR
+from app.config import SAMPLE_DATA_DIR, UPLOAD_DIR
 from app.models.schemas import (
     ClusterSummary,
     BriefingReportRequest,
@@ -91,9 +91,95 @@ from app.storage.database import (
 
 router = APIRouter(prefix="/api")
 
+DEMO_DATASETS: List[Dict[str, Any]] = [
+    {
+        "id": "chembl_mc4r",
+        "filename": "chembl_mc4r_cyp3a4_sar_admet.csv",
+        "title": "ChEMBL MC4R / CYP3A4 SAR & ADMET",
+        "project_name": "MC4R Lead Optimization (ChEMBL Demo)",
+        "description": "Real ChEMBL MC4R potency & CYP3A4 liability series for SAR lanes, MMP trends, and analog design.",
+        "badge": "Real ChEMBL",
+    },
+    {
+        "id": "decoy_300",
+        "filename": "decoy_sar_admet_300.csv",
+        "title": "300-Compound SAR + Full ADMET Benchmark",
+        "project_name": "300-Compound SAR/ADMET Cockpit Demo",
+        "description": "Simulated 300-compound series with IC50, CLint, solubility, Caco-2, hERG, CYP3A4, and Ames fields.",
+        "badge": "300 cmpds",
+    },
+    {
+        "id": "sar_quick",
+        "filename": "sar_example_compounds.csv",
+        "title": "Quick SAR Matched-Pair Mini-Set",
+        "project_name": "Quick SAR Mini-Set",
+        "description": "Compact matched-pair compound set for instant SAR summary and analog testing.",
+        "badge": "Fast",
+    },
+]
+
+
+@router.get("/health")
+def health_check() -> Dict[str, Any]:
+    from rdkit import __version__ as rdkit_version
+
+    available_demos = [
+        item["id"]
+        for item in DEMO_DATASETS
+        if (SAMPLE_DATA_DIR / item["filename"]).is_file()
+    ]
+    return {
+        "status": "ok",
+        "app": "DrugAgent",
+        "version": "0.2.0",
+        "rdkit_version": rdkit_version,
+        "demo_datasets": available_demos,
+    }
+
+
+@router.get("/demo/datasets")
+def list_demo_datasets() -> List[Dict[str, Any]]:
+    results: List[Dict[str, Any]] = []
+    for item in DEMO_DATASETS:
+        path = SAMPLE_DATA_DIR / item["filename"]
+        if not path.is_file():
+            continue
+        row_count = max(0, len(path.read_text(encoding="utf-8").splitlines()) - 1)
+        results.append({**item, "compound_count": row_count})
+    return results
+
+
+@router.post("/demo/load", response_model=UploadResponse)
+def load_demo_dataset(
+    dataset_id: str = Query(default="chembl_mc4r"),
+    project_name: Optional[str] = Query(default=None),
+) -> UploadResponse:
+    match = next((item for item in DEMO_DATASETS if item["id"] == dataset_id), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail=f"Unknown demo dataset '{dataset_id}'.")
+    source_path = SAMPLE_DATA_DIR / match["filename"]
+    if not source_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Demo file '{match['filename']}' not found.")
+
+    project_id = str(uuid4())
+    create_project(
+        project_id=project_id,
+        name=(project_name or match["project_name"]).strip() or match["project_name"],
+        description=match["description"],
+    )
+    upload_id = str(uuid4())
+    stored_path = UPLOAD_DIR / f"{upload_id}.csv"
+    stored_path.write_bytes(source_path.read_bytes())
+    return _ingest_stored_path(
+        stored_path=stored_path,
+        safe_name=match["filename"],
+        upload_id=upload_id,
+        project_id=project_id,
+    )
+
 
 @router.post("/uploads/csv-sdf", response_model=UploadResponse)
-async def upload_csv_sdf(file: UploadFile = File(...), project_id: str | None = Form(default=None)) -> UploadResponse:
+async def upload_csv_sdf(file: UploadFile = File(...), project_id: Optional[str] = Form(default=None)) -> UploadResponse:
     return await _ingest_upload(file=file, project_id=project_id)
 
 
@@ -251,7 +337,7 @@ async def upload_project_compounds(project_id: str, file: UploadFile = File(...)
     return await _ingest_upload(file=file, project_id=project_id)
 
 
-async def _ingest_upload(file: UploadFile, project_id: str | None = None) -> UploadResponse:
+async def _ingest_upload(file: UploadFile, project_id: Optional[str] = None) -> UploadResponse:
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in {".csv", ".sdf", ".pdf"}:
         raise HTTPException(status_code=400, detail="Upload a CSV, SDF, or patent PDF file.")
@@ -260,7 +346,15 @@ async def _ingest_upload(file: UploadFile, project_id: str | None = None) -> Upl
     safe_name = Path(file.filename or f"upload{suffix}").name
     stored_path = UPLOAD_DIR / f"{upload_id}{suffix}"
     stored_path.write_bytes(await file.read())
+    return _ingest_stored_path(stored_path=stored_path, safe_name=safe_name, upload_id=upload_id, project_id=project_id)
 
+
+def _ingest_stored_path(
+    stored_path: Path,
+    safe_name: str,
+    upload_id: str,
+    project_id: Optional[str] = None,
+) -> UploadResponse:
     try:
         records, skipped_count = parse_upload_file(stored_path, safe_name, upload_id)
     except ValueError as exc:
@@ -653,7 +747,7 @@ def _molecules_for_sar_request(request: SarSummaryRequest) -> List[Dict[str, obj
     raise HTTPException(status_code=400, detail="Provide project_id, upload_id, or molecule_ids.")
 
 
-def _molecules_from_scope(upload_id: str | None = None, project_id: str | None = None) -> List[Dict[str, object]]:
+def _molecules_from_scope(upload_id: Optional[str] = None, project_id: Optional[str] = None) -> List[Dict[str, object]]:
     if project_id:
         if get_project(project_id) is None:
             raise HTTPException(status_code=404, detail="Project not found.")
@@ -663,7 +757,7 @@ def _molecules_from_scope(upload_id: str | None = None, project_id: str | None =
     raise HTTPException(status_code=400, detail="Provide project_id or upload_id.")
 
 
-def _record_design_proposal_decision(project_id: str | None, report: Dict[str, Any]) -> int | None:
+def _record_design_proposal_decision(project_id: Optional[str], report: Dict[str, Any]) -> Optional[int]:
     if not project_id:
         return None
     if get_project(project_id) is None:

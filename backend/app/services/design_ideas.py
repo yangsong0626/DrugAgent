@@ -245,6 +245,78 @@ TRANSFORMS = (
         synthetic_note="Exploratory positional scan; use if the aryl vector has tractable functionalization chemistry.",
         max_products=6,
     ),
+    AnalogTransform(
+        title="Aza-scan (N-walk: aryl CH to pyridine N)",
+        reaction_smarts="[cH:1]1[c:2][c:3][c:4][c:5][c:6]1>>[n:1]1[c:2][c:3][c:4][c:5][c:6]1",
+        property_goal="Lower LogP, improve solubility, and block CYP oxidation",
+        rationale="Systematic N-walk replaces an aromatic C-H with a pyridine nitrogen, typically lowering cLogP by ~0.7–1.2 units while preserving ring geometry.",
+        priority="high",
+        synthetic_note="Classic medchem aza-scan; check basicity/pKa shift and potential CYP heme coordination.",
+        max_products=5,
+    ),
+    AnalogTransform(
+        title="Fluorine scan (F-walk: aryl CH to C-F)",
+        reaction_smarts="[cH:1]>>[c:1]F",
+        property_goal="Block metabolic soft spots and tune aryl electronics",
+        rationale="An aryl fluorine walk blocks oxidative CYP hydroxylation sites and modulates adjacent pKa with minimal steric perturbation.",
+        priority="high",
+        synthetic_note="Standard F-walk metabolic blocker; prioritize electron-rich para/ortho positions.",
+        max_products=5,
+    ),
+    AnalogTransform(
+        title="Magic Methyl walk (aryl CH to C-Me)",
+        reaction_smarts="[cH:1]>>[c:1]C",
+        property_goal="Probe conformational lock and potency cliffs",
+        rationale="A Magic Methyl scan tests whether ortho/meta methyl steric bulk induces an active dihedral twist or fills a tight hydrophobic subpocket.",
+        priority="medium",
+        synthetic_note="Potency-cliff probe; monitor lipophilicity (+0.5 cLogP) and benzylic oxidation.",
+        max_products=5,
+    ),
+    AnalogTransform(
+        title="3D bioisostere: para-phenylene to BCP",
+        reaction_smarts="[*:1][c:2]1[cH][cH][c:3]([*:4])[cH][cH]1>>[*:1][C:2]12C[C:3](C1)(C2)[*:4]",
+        property_goal="Escape flatland (raise Fsp3) and improve solubility",
+        rationale="Bicyclo[1.1.1]pentane (BCP) mimics the 1,4-vector of a para-disubstituted benzene while increasing Fsp3, disrupting crystal packing, and often reducing CYP/hERG liabilities.",
+        priority="high",
+        synthetic_note="Modern 3D phenyl bioisostere; commercially available BCP building blocks enable modular cross-coupling.",
+        max_products=3,
+    ),
+    AnalogTransform(
+        title="3D bioisostere: piperidine to morpholine",
+        reaction_smarts="[CH2:1]1[CH2:2][CH2:3][N:4][CH2:5][CH2:6]1>>[O:1]1[CH2:2][CH2:3][N:4][CH2:5][CH2:6]1",
+        property_goal="Lower LogP and attenuate basicity / hERG risk",
+        rationale="Replacing the 4-methylene of a piperidine with oxygen lowers cLogP by ~1.0 unit and drops amine pKa by ~2 units, frequently rescuing hERG and solubility.",
+        priority="high",
+        synthetic_note="High-value ADMET rescue; readily accessible from commercial morpholine building blocks.",
+        max_products=3,
+    ),
+    AnalogTransform(
+        title="3D bioisostere: gem-dimethyl to oxetane",
+        reaction_smarts="[*:1][C:2]([CH3])([CH3])[*:3]>>[*:1][C:2]1(COC1)[*:3]",
+        property_goal="Increase polarity and metabolic stability",
+        rationale="An oxetane ring mimics gem-dimethyl or carbonyl steric/electronic space while reducing lipophilicity and blocking aliphatic C-H oxidation.",
+        priority="medium",
+        synthetic_note="Carreira-style oxetane bioisostere; verify acid stability during late-stage deprotection.",
+        max_products=3,
+    ),
+    AnalogTransform(
+        title="Carboxylic acid to tetrazole bioisostere",
+        reaction_smarts="[C:1](=[O])[OH]>>[C:1]1=NN=NN1",
+        property_goal="Improve permeability and block acyl-glucuronide liability",
+        rationale="5-Substituted tetrazole preserves acidic pKa (~4.5–5.0) and H-bonding while avoiding reactive acyl-glucuronide formation and often improving membrane permeability.",
+        priority="high",
+        synthetic_note="Classical acid bioisostere; accessible from the corresponding nitrile via [3+2] azide cycloaddition.",
+        max_products=2,
+    ),
+    AnalogTransform(
+        title="Methoxy to difluoromethoxy",
+        reaction_smarts="[c:1][O:2][CH3]>>[c:1][O:2]C(F)F",
+        property_goal="Block O-demethylation and tune dipole",
+        rationale="Difluoromethoxy blocks CYP-mediated O-demethylation of anisoles while introducing a weak polarized C-H donor.",
+        priority="medium",
+        synthetic_note="Common metabolic-stability upgrade for aryl methyl ethers.",
+        max_products=3,
+    ),
 )
 
 
@@ -437,15 +509,18 @@ def _descriptor_deltas(
 
 def _has_property_gain(deltas: Dict[str, Optional[float]], property_goal: str) -> bool:
     normalized = property_goal.lower()
-    if "lipophilicity" in normalized and (deltas.get("logp") or 0) < -0.05:
-        return True
+    if "lipophilicity" in normalized or "logp" in normalized:
+        if (deltas.get("logp") or 0) < -0.05:
+            return True
     if "molecular weight" in normalized and (deltas.get("mol_weight") or 0) < -1:
         return True
     if "size" in normalized and (deltas.get("mol_weight") or 0) < -1:
         return True
     if "polarity" in normalized and (deltas.get("tpsa") or 0) > 0:
         return True
-    if "metabolic" in normalized and (deltas.get("mol_weight") or 0) < 5:
+    if ("metabolic" in normalized or "electronics" in normalized) and (deltas.get("mol_weight") or 0) <= 38:
+        return True
+    if ("conformational" in normalized or "potency" in normalized or "escape flatland" in normalized or "permeability" in normalized) and (deltas.get("mol_weight") or 0) <= 38:
         return True
     return any((deltas.get(key) or 0) < 0 for key in ("mol_weight", "logp", "rotatable_bonds"))
 

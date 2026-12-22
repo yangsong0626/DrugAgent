@@ -54,6 +54,16 @@ export interface UploadResponse {
   molecules: MoleculeRecord[];
 }
 
+export interface DemoDatasetRecord {
+  id: string;
+  filename: string;
+  title: string;
+  project_name: string;
+  description: string;
+  badge: string;
+  compound_count: number;
+}
+
 export interface CommercialCatalog {
   id: string;
   filename: string;

@@ -5,6 +5,8 @@ import {
   Boxes,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleDashed,
   ClipboardList,
   Compass,
@@ -13,16 +15,18 @@ import {
   Flame,
   FlaskConical,
   Handshake,
+  Loader2,
   Network,
   ShieldCheck,
   ShoppingCart,
+  Sparkles,
   Table2,
   Target,
   Trophy,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { fetchCommercialCatalogs, fetchInvestmentReadiness, fetchPilotPackage, fetchProjectTimeline, fetchValidationBenchmark, inferAssayColumns } from "../api/client";
+import { fetchCommercialCatalogs, fetchInvestmentReadiness, fetchPilotPackage, fetchProjectTimeline, fetchValidationBenchmark, inferAssayColumns, loadDemoDataset } from "../api/client";
 import type { CommercialCatalog, ColumnInference, DecisionLogRecord, InvestmentReadiness, MoleculeRecord, PilotPackage, PilotPackageResponse, ValidationBenchmark } from "../types/molecule";
 
 interface DashboardPageProps {
@@ -31,15 +35,19 @@ interface DashboardPageProps {
   projectName?: string;
   molecules: MoleculeRecord[];
   onNavigate: (tab: "upload" | "molecules" | "sar" | "design" | "report") => void;
+  onDemoLoaded?: (uploadId: string, molecules: MoleculeRecord[], projectId?: string, projectName?: string) => void;
 }
 
-export function DashboardPage({ uploadId, projectId, projectName, molecules, onNavigate }: DashboardPageProps) {
+export function DashboardPage({ uploadId, projectId, projectName, molecules, onNavigate, onDemoLoaded }: DashboardPageProps) {
   const [columns, setColumns] = useState<ColumnInference | null>(null);
   const [timeline, setTimeline] = useState<DecisionLogRecord[]>([]);
   const [catalogs, setCatalogs] = useState<CommercialCatalog[]>([]);
   const [investmentReadiness, setInvestmentReadiness] = useState<InvestmentReadiness | null>(null);
   const [pilotPackage, setPilotPackage] = useState<PilotPackageResponse | null>(null);
   const [validationBenchmark, setValidationBenchmark] = useState<ValidationBenchmark | null>(null);
+  const [showBusinessPack, setShowBusinessPack] = useState(false);
+  const [loadingDemo, setLoadingDemo] = useState<string | null>(null);
+  const [demoError, setDemoError] = useState<string | null>(null);
 
   useEffect(() => {
     const scope = projectId ? { projectId } : uploadId ? { uploadId } : null;
@@ -76,18 +84,64 @@ export function DashboardPage({ uploadId, projectId, projectName, molecules, onN
     [columns, enamineCatalog, molecules, stats, timeline],
   );
 
+  async function handleQuickDemo(datasetId: string, label: string) {
+    setDemoError(null);
+    setLoadingDemo(datasetId);
+    try {
+      const response = await loadDemoDataset(datasetId, label);
+      onDemoLoaded?.(response.upload_id, response.molecules, response.project_id ?? undefined, label);
+    } catch (err) {
+      setDemoError(err instanceof Error ? err.message : "Failed to load demo project");
+    } finally {
+      setLoadingDemo(null);
+    }
+  }
+
   return (
     <section className="page-section dashboard-page">
       <div className="section-heading with-actions dashboard-heading">
         <div>
-          <p className="eyebrow">Project dashboard</p>
-          <h2>{projectName ?? "Drug discovery workspace"}</h2>
+          <p className="eyebrow">Medicinal chemistry cockpit</p>
+          <h2>{projectName ?? "DrugAgent Workspace"}</h2>
         </div>
         <button className="primary-button" onClick={() => onNavigate(uploadId ? "design" : "upload")}>
           {uploadId ? <Network size={16} /> : <Database size={16} />}
           {uploadId ? "Open design" : "Upload data"}
         </button>
       </div>
+
+      {!uploadId && !projectId && (
+        <div className="demo-banner">
+          <div className="demo-banner-copy">
+            <div className="demo-banner-title">
+              <Sparkles size={17} />
+              <strong>Try DrugAgent in one click</strong>
+            </div>
+            <p>Load a bundled SAR/ADMET series to explore RDKit clustering, matched molecular pairs, N-walk/3D bioisostere analog design, and Ketcher human-in-the-loop editing.</p>
+            {demoError && <p className="status error">{demoError}</p>}
+          </div>
+          <div className="demo-banner-actions">
+            <button
+              type="button"
+              className="primary-button"
+              disabled={loadingDemo !== null}
+              onClick={() => handleQuickDemo("chembl_mc4r", "MC4R Lead Optimization (ChEMBL Demo)")}
+            >
+              {loadingDemo === "chembl_mc4r" ? <Loader2 className="spin" size={16} /> : <FlaskConical size={16} />}
+              Load ChEMBL MC4R Demo
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={loadingDemo !== null}
+              onClick={() => handleQuickDemo("decoy_300", "300-Compound SAR/ADMET Cockpit Demo")}
+            >
+              {loadingDemo === "decoy_300" ? <Loader2 className="spin" size={16} /> : <Boxes size={16} />}
+              Load 300-Cmpd Benchmark
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="dashboard-kpis">
         <KpiCard icon={<FlaskConical size={20} />} label="Compounds" value={molecules.length.toLocaleString()} note={uploadId ? "Loaded in active project" : "No active upload"} />
@@ -98,12 +152,6 @@ export function DashboardPage({ uploadId, projectId, projectName, molecules, onN
 
       <SprintPanel sprint={sprint} onNavigate={onNavigate} />
 
-      <InvestmentReadinessPanel readiness={investmentReadiness} onNavigate={onNavigate} />
-
-      <ValidationBenchmarkPanel benchmark={validationBenchmark} onNavigate={onNavigate} />
-
-      <CustomerPilotPanel packagePlan={pilotPackage} onNavigate={onNavigate} />
-
       <div className="dashboard-grid">
         <div className="workflow-panel">
           <div className="panel-title">
@@ -113,7 +161,7 @@ export function DashboardPage({ uploadId, projectId, projectName, molecules, onN
           <WorkflowAction icon={<Database size={18} />} title="Ingest and normalize compounds" detail="CSV, SDF, patent PDFs, commercial catalogs" enabled onClick={() => onNavigate("upload")} />
           <WorkflowAction icon={<FlaskConical size={18} />} title="Review compound table" detail="Structures, descriptors, clusters, exports" enabled={Boolean(uploadId)} onClick={() => onNavigate("molecules")} />
           <WorkflowAction icon={<Table2 size={18} />} title="Analyze SAR" detail="Endpoint inference, R-group tables, matched evidence" enabled={Boolean(uploadId || projectId)} onClick={() => onNavigate("sar")} />
-          <WorkflowAction icon={<Network size={18} />} title="Design next round" detail="MPO, predictions, route, Enamine REAL analogs" enabled={Boolean(uploadId || projectId)} onClick={() => onNavigate("design")} />
+          <WorkflowAction icon={<Network size={18} />} title="Design next round" detail="MPO, N-walk/F-walk/3D bioisosteres, Ketcher, Enamine REAL" enabled={Boolean(uploadId || projectId)} onClick={() => onNavigate("design")} />
           <WorkflowAction icon={<FileText size={18} />} title="Generate project report" detail="Briefing, design proposal, decision context" enabled={Boolean(uploadId || projectId)} onClick={() => onNavigate("report")} />
         </div>
 
@@ -147,6 +195,31 @@ export function DashboardPage({ uploadId, projectId, projectName, molecules, onN
           )}
         </div>
       </div>
+
+      <ValidationBenchmarkPanel benchmark={validationBenchmark} onNavigate={onNavigate} />
+
+      {(investmentReadiness || pilotPackage) && (
+        <div className="business-pack-drawer">
+          <button
+            type="button"
+            className="business-pack-toggle"
+            onClick={() => setShowBusinessPack((prev) => !prev)}
+          >
+            <div className="business-pack-title">
+              <Handshake size={17} />
+              <strong>Commercial &amp; Fundraising Pack</strong>
+              <span>Optional investment readiness scorecard &amp; customer pilot packages</span>
+            </div>
+            {showBusinessPack ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+          </button>
+          {showBusinessPack && (
+            <div className="business-pack-body">
+              <InvestmentReadinessPanel readiness={investmentReadiness} onNavigate={onNavigate} />
+              <CustomerPilotPanel packagePlan={pilotPackage} onNavigate={onNavigate} />
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

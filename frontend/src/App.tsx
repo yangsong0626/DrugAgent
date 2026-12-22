@@ -23,13 +23,26 @@ export default function App() {
     return `${molecules.length} compounds loaded`;
   }, [molecules.length, projectName, uploadId]);
 
+  function handleProjectLoaded(
+    nextUploadId: string,
+    nextMolecules: MoleculeRecord[],
+    nextProjectId?: string,
+    nextProjectName?: string,
+  ) {
+    setUploadId(nextUploadId);
+    setProjectId(nextProjectId);
+    setProjectName(nextProjectName);
+    setMolecules(nextMolecules);
+    setActiveTab("dashboard");
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">SAR</div>
+          <div className="brand-mark">DA</div>
           <div>
-            <h1>Patent-to-SAR Agent</h1>
+            <h1>DrugAgent</h1>
             <p>{selectedUploadLabel}</p>
           </div>
         </div>
@@ -62,17 +75,7 @@ export default function App() {
       </aside>
 
       <main className="workspace">
-        {activeTab === "upload" && (
-          <UploadPage
-            onUploadComplete={(nextUploadId, nextMolecules, nextProjectId, nextProjectName) => {
-              setUploadId(nextUploadId);
-              setProjectId(nextProjectId);
-              setProjectName(nextProjectName);
-              setMolecules(nextMolecules);
-              setActiveTab("dashboard");
-            }}
-          />
-        )}
+        {activeTab === "upload" && <UploadPage onUploadComplete={handleProjectLoaded} />}
         {activeTab === "dashboard" && (
           <DashboardPage
             uploadId={uploadId}
@@ -80,6 +83,7 @@ export default function App() {
             projectName={projectName}
             molecules={molecules}
             onNavigate={(tab) => setActiveTab(tab)}
+            onDemoLoaded={handleProjectLoaded}
           />
         )}
         {activeTab === "molecules" && <MoleculeTable uploadId={uploadId} molecules={molecules} onMoleculesChange={setMolecules} />}

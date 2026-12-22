@@ -7,6 +7,7 @@ import type {
   CommercialCatalogUpload,
   CompoundDesignIdeas,
   DecisionLogRecord,
+  DemoDatasetRecord,
   DesignFeedbackRecord,
   DesignProposalReport,
   DesignSpace,
@@ -97,6 +98,22 @@ export async function uploadCompoundFile(file: File): Promise<UploadResponse> {
       body: formData,
     };
   });
+  return parseJson<UploadResponse>(response);
+}
+
+export async function fetchDemoDatasets(): Promise<DemoDatasetRecord[]> {
+  const response = await fetchApi("/api/demo/datasets");
+  return parseJson<DemoDatasetRecord[]>(response);
+}
+
+export async function loadDemoDataset(datasetId: string, projectName?: string): Promise<UploadResponse> {
+  const params = new URLSearchParams({ dataset_id: datasetId });
+  if (projectName?.trim()) {
+    params.set("project_name", projectName.trim());
+  }
+  const response = await fetchApi(`/api/demo/load?${params.toString()}`, () => ({
+    method: "POST",
+  }));
   return parseJson<UploadResponse>(response);
 }
 

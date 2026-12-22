@@ -3,6 +3,8 @@ import os
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = BASE_DIR.parent
+SAMPLE_DATA_DIR = REPO_ROOT / "sample_data"
 DATA_DIR = BASE_DIR / "data"
 UPLOAD_DIR = DATA_DIR / "uploads"
 DB_PATH = DATA_DIR / "patent_sar.sqlite3"
